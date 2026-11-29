@@ -70,6 +70,55 @@ func (UseState) EnumDescriptor() ([]byte, []int) {
 	return file_device_use_proto_rawDescGZIP(), []int{0}
 }
 
+type FencedDetachOutcome int32
+
+const (
+	FencedDetachOutcome_FENCED_DETACH_OUTCOME_UNSPECIFIED    FencedDetachOutcome = 0
+	FencedDetachOutcome_FENCED_DETACH_OUTCOME_DETACHED       FencedDetachOutcome = 1
+	FencedDetachOutcome_FENCED_DETACH_OUTCOME_ALREADY_ABSENT FencedDetachOutcome = 2
+)
+
+// Enum value maps for FencedDetachOutcome.
+var (
+	FencedDetachOutcome_name = map[int32]string{
+		0: "FENCED_DETACH_OUTCOME_UNSPECIFIED",
+		1: "FENCED_DETACH_OUTCOME_DETACHED",
+		2: "FENCED_DETACH_OUTCOME_ALREADY_ABSENT",
+	}
+	FencedDetachOutcome_value = map[string]int32{
+		"FENCED_DETACH_OUTCOME_UNSPECIFIED":    0,
+		"FENCED_DETACH_OUTCOME_DETACHED":       1,
+		"FENCED_DETACH_OUTCOME_ALREADY_ABSENT": 2,
+	}
+)
+
+func (x FencedDetachOutcome) Enum() *FencedDetachOutcome {
+	p := new(FencedDetachOutcome)
+	*p = x
+	return p
+}
+
+func (x FencedDetachOutcome) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (FencedDetachOutcome) Descriptor() protoreflect.EnumDescriptor {
+	return file_device_use_proto_enumTypes[1].Descriptor()
+}
+
+func (FencedDetachOutcome) Type() protoreflect.EnumType {
+	return &file_device_use_proto_enumTypes[1]
+}
+
+func (x FencedDetachOutcome) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use FencedDetachOutcome.Descriptor instead.
+func (FencedDetachOutcome) EnumDescriptor() ([]byte, []int) {
+	return file_device_use_proto_rawDescGZIP(), []int{1}
+}
+
 type SourceVolume struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Driver        string                 `protobuf:"bytes,1,opt,name=driver,proto3" json:"driver,omitempty"`
@@ -338,6 +387,326 @@ func (x *ReleaseUseRequest) GetIdentity() *UseIdentity {
 	return nil
 }
 
+type AzureDiskFenceEvidence struct {
+	state                       protoimpl.MessageState `protogen:"open.v1"`
+	ControllerUnpublishObserved bool                   `protobuf:"varint,1,opt,name=controller_unpublish_observed,json=controllerUnpublishObserved,proto3" json:"controller_unpublish_observed,omitempty"`
+	DiskResourceId              string                 `protobuf:"bytes,2,opt,name=disk_resource_id,json=diskResourceId,proto3" json:"disk_resource_id,omitempty"`
+	NodeProviderId              string                 `protobuf:"bytes,3,opt,name=node_provider_id,json=nodeProviderId,proto3" json:"node_provider_id,omitempty"`
+	unknownFields               protoimpl.UnknownFields
+	sizeCache                   protoimpl.SizeCache
+}
+
+func (x *AzureDiskFenceEvidence) Reset() {
+	*x = AzureDiskFenceEvidence{}
+	mi := &file_device_use_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AzureDiskFenceEvidence) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AzureDiskFenceEvidence) ProtoMessage() {}
+
+func (x *AzureDiskFenceEvidence) ProtoReflect() protoreflect.Message {
+	mi := &file_device_use_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AzureDiskFenceEvidence.ProtoReflect.Descriptor instead.
+func (*AzureDiskFenceEvidence) Descriptor() ([]byte, []int) {
+	return file_device_use_proto_rawDescGZIP(), []int{5}
+}
+
+func (x *AzureDiskFenceEvidence) GetControllerUnpublishObserved() bool {
+	if x != nil {
+		return x.ControllerUnpublishObserved
+	}
+	return false
+}
+
+func (x *AzureDiskFenceEvidence) GetDiskResourceId() string {
+	if x != nil {
+		return x.DiskResourceId
+	}
+	return ""
+}
+
+func (x *AzureDiskFenceEvidence) GetNodeProviderId() string {
+	if x != nil {
+		return x.NodeProviderId
+	}
+	return ""
+}
+
+type FencedDetachUseRequest struct {
+	state                protoimpl.MessageState  `protogen:"open.v1"`
+	Identity             *UseIdentity            `protobuf:"bytes,1,opt,name=identity,proto3" json:"identity,omitempty"`
+	ActivationId         string                  `protobuf:"bytes,2,opt,name=activation_id,json=activationId,proto3" json:"activation_id,omitempty"`
+	OldNodeUid           string                  `protobuf:"bytes,3,opt,name=old_node_uid,json=oldNodeUid,proto3" json:"old_node_uid,omitempty"`
+	VolumeAttachmentName string                  `protobuf:"bytes,4,opt,name=volume_attachment_name,json=volumeAttachmentName,proto3" json:"volume_attachment_name,omitempty"`
+	VolumeAttachmentUid  string                  `protobuf:"bytes,5,opt,name=volume_attachment_uid,json=volumeAttachmentUid,proto3" json:"volume_attachment_uid,omitempty"`
+	AzureDisk            *AzureDiskFenceEvidence `protobuf:"bytes,6,opt,name=azure_disk,json=azureDisk,proto3" json:"azure_disk,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
+}
+
+func (x *FencedDetachUseRequest) Reset() {
+	*x = FencedDetachUseRequest{}
+	mi := &file_device_use_proto_msgTypes[6]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *FencedDetachUseRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*FencedDetachUseRequest) ProtoMessage() {}
+
+func (x *FencedDetachUseRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_device_use_proto_msgTypes[6]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use FencedDetachUseRequest.ProtoReflect.Descriptor instead.
+func (*FencedDetachUseRequest) Descriptor() ([]byte, []int) {
+	return file_device_use_proto_rawDescGZIP(), []int{6}
+}
+
+func (x *FencedDetachUseRequest) GetIdentity() *UseIdentity {
+	if x != nil {
+		return x.Identity
+	}
+	return nil
+}
+
+func (x *FencedDetachUseRequest) GetActivationId() string {
+	if x != nil {
+		return x.ActivationId
+	}
+	return ""
+}
+
+func (x *FencedDetachUseRequest) GetOldNodeUid() string {
+	if x != nil {
+		return x.OldNodeUid
+	}
+	return ""
+}
+
+func (x *FencedDetachUseRequest) GetVolumeAttachmentName() string {
+	if x != nil {
+		return x.VolumeAttachmentName
+	}
+	return ""
+}
+
+func (x *FencedDetachUseRequest) GetVolumeAttachmentUid() string {
+	if x != nil {
+		return x.VolumeAttachmentUid
+	}
+	return ""
+}
+
+func (x *FencedDetachUseRequest) GetAzureDisk() *AzureDiskFenceEvidence {
+	if x != nil {
+		return x.AzureDisk
+	}
+	return nil
+}
+
+type FencedDetachReceipt struct {
+	state                protoimpl.MessageState `protogen:"open.v1"`
+	ReceiptId            string                 `protobuf:"bytes,1,opt,name=receipt_id,json=receiptId,proto3" json:"receipt_id,omitempty"`
+	Identity             *UseIdentity           `protobuf:"bytes,2,opt,name=identity,proto3" json:"identity,omitempty"`
+	ActivationId         string                 `protobuf:"bytes,3,opt,name=activation_id,json=activationId,proto3" json:"activation_id,omitempty"`
+	OldNodeUid           string                 `protobuf:"bytes,4,opt,name=old_node_uid,json=oldNodeUid,proto3" json:"old_node_uid,omitempty"`
+	VolumeAttachmentName string                 `protobuf:"bytes,5,opt,name=volume_attachment_name,json=volumeAttachmentName,proto3" json:"volume_attachment_name,omitempty"`
+	VolumeAttachmentUid  string                 `protobuf:"bytes,6,opt,name=volume_attachment_uid,json=volumeAttachmentUid,proto3" json:"volume_attachment_uid,omitempty"`
+	Outcome              FencedDetachOutcome    `protobuf:"varint,7,opt,name=outcome,proto3,enum=compositedisk.provider.v1.FencedDetachOutcome" json:"outcome,omitempty"`
+	DetachOperationId    string                 `protobuf:"bytes,8,opt,name=detach_operation_id,json=detachOperationId,proto3" json:"detach_operation_id,omitempty"`
+	DetachedAtUnixNano   int64                  `protobuf:"varint,9,opt,name=detached_at_unix_nano,json=detachedAtUnixNano,proto3" json:"detached_at_unix_nano,omitempty"`
+	EvidenceSha256       string                 `protobuf:"bytes,10,opt,name=evidence_sha256,json=evidenceSha256,proto3" json:"evidence_sha256,omitempty"`
+	TombstoneState       UseState               `protobuf:"varint,11,opt,name=tombstone_state,json=tombstoneState,proto3,enum=compositedisk.provider.v1.UseState" json:"tombstone_state,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
+}
+
+func (x *FencedDetachReceipt) Reset() {
+	*x = FencedDetachReceipt{}
+	mi := &file_device_use_proto_msgTypes[7]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *FencedDetachReceipt) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*FencedDetachReceipt) ProtoMessage() {}
+
+func (x *FencedDetachReceipt) ProtoReflect() protoreflect.Message {
+	mi := &file_device_use_proto_msgTypes[7]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use FencedDetachReceipt.ProtoReflect.Descriptor instead.
+func (*FencedDetachReceipt) Descriptor() ([]byte, []int) {
+	return file_device_use_proto_rawDescGZIP(), []int{7}
+}
+
+func (x *FencedDetachReceipt) GetReceiptId() string {
+	if x != nil {
+		return x.ReceiptId
+	}
+	return ""
+}
+
+func (x *FencedDetachReceipt) GetIdentity() *UseIdentity {
+	if x != nil {
+		return x.Identity
+	}
+	return nil
+}
+
+func (x *FencedDetachReceipt) GetActivationId() string {
+	if x != nil {
+		return x.ActivationId
+	}
+	return ""
+}
+
+func (x *FencedDetachReceipt) GetOldNodeUid() string {
+	if x != nil {
+		return x.OldNodeUid
+	}
+	return ""
+}
+
+func (x *FencedDetachReceipt) GetVolumeAttachmentName() string {
+	if x != nil {
+		return x.VolumeAttachmentName
+	}
+	return ""
+}
+
+func (x *FencedDetachReceipt) GetVolumeAttachmentUid() string {
+	if x != nil {
+		return x.VolumeAttachmentUid
+	}
+	return ""
+}
+
+func (x *FencedDetachReceipt) GetOutcome() FencedDetachOutcome {
+	if x != nil {
+		return x.Outcome
+	}
+	return FencedDetachOutcome_FENCED_DETACH_OUTCOME_UNSPECIFIED
+}
+
+func (x *FencedDetachReceipt) GetDetachOperationId() string {
+	if x != nil {
+		return x.DetachOperationId
+	}
+	return ""
+}
+
+func (x *FencedDetachReceipt) GetDetachedAtUnixNano() int64 {
+	if x != nil {
+		return x.DetachedAtUnixNano
+	}
+	return 0
+}
+
+func (x *FencedDetachReceipt) GetEvidenceSha256() string {
+	if x != nil {
+		return x.EvidenceSha256
+	}
+	return ""
+}
+
+func (x *FencedDetachReceipt) GetTombstoneState() UseState {
+	if x != nil {
+		return x.TombstoneState
+	}
+	return UseState_USE_STATE_UNSPECIFIED
+}
+
+type FencedDetachUseResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Use           *Use                   `protobuf:"bytes,1,opt,name=use,proto3" json:"use,omitempty"`
+	Receipt       *FencedDetachReceipt   `protobuf:"bytes,2,opt,name=receipt,proto3" json:"receipt,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *FencedDetachUseResponse) Reset() {
+	*x = FencedDetachUseResponse{}
+	mi := &file_device_use_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *FencedDetachUseResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*FencedDetachUseResponse) ProtoMessage() {}
+
+func (x *FencedDetachUseResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_device_use_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use FencedDetachUseResponse.ProtoReflect.Descriptor instead.
+func (*FencedDetachUseResponse) Descriptor() ([]byte, []int) {
+	return file_device_use_proto_rawDescGZIP(), []int{8}
+}
+
+func (x *FencedDetachUseResponse) GetUse() *Use {
+	if x != nil {
+		return x.Use
+	}
+	return nil
+}
+
+func (x *FencedDetachUseResponse) GetReceipt() *FencedDetachReceipt {
+	if x != nil {
+		return x.Receipt
+	}
+	return nil
+}
+
 type Use struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Identity      *UseIdentity           `protobuf:"bytes,1,opt,name=identity,proto3" json:"identity,omitempty"`
@@ -348,7 +717,7 @@ type Use struct {
 
 func (x *Use) Reset() {
 	*x = Use{}
-	mi := &file_device_use_proto_msgTypes[5]
+	mi := &file_device_use_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -360,7 +729,7 @@ func (x *Use) String() string {
 func (*Use) ProtoMessage() {}
 
 func (x *Use) ProtoReflect() protoreflect.Message {
-	mi := &file_device_use_proto_msgTypes[5]
+	mi := &file_device_use_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -373,7 +742,7 @@ func (x *Use) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Use.ProtoReflect.Descriptor instead.
 func (*Use) Descriptor() ([]byte, []int) {
-	return file_device_use_proto_rawDescGZIP(), []int{5}
+	return file_device_use_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *Use) GetIdentity() *UseIdentity {
@@ -410,20 +779,56 @@ const file_device_use_proto_rawDesc = "" +
 	"\rGetUseRequest\x12B\n" +
 	"\bidentity\x18\x01 \x01(\v2&.compositedisk.provider.v1.UseIdentityR\bidentity\"W\n" +
 	"\x11ReleaseUseRequest\x12B\n" +
-	"\bidentity\x18\x01 \x01(\v2&.compositedisk.provider.v1.UseIdentityR\bidentity\"\x84\x01\n" +
+	"\bidentity\x18\x01 \x01(\v2&.compositedisk.provider.v1.UseIdentityR\bidentity\"\xb0\x01\n" +
+	"\x16AzureDiskFenceEvidence\x12B\n" +
+	"\x1dcontroller_unpublish_observed\x18\x01 \x01(\bR\x1bcontrollerUnpublishObserved\x12(\n" +
+	"\x10disk_resource_id\x18\x02 \x01(\tR\x0ediskResourceId\x12(\n" +
+	"\x10node_provider_id\x18\x03 \x01(\tR\x0enodeProviderId\"\xdf\x02\n" +
+	"\x16FencedDetachUseRequest\x12B\n" +
+	"\bidentity\x18\x01 \x01(\v2&.compositedisk.provider.v1.UseIdentityR\bidentity\x12#\n" +
+	"\ractivation_id\x18\x02 \x01(\tR\factivationId\x12 \n" +
+	"\fold_node_uid\x18\x03 \x01(\tR\n" +
+	"oldNodeUid\x124\n" +
+	"\x16volume_attachment_name\x18\x04 \x01(\tR\x14volumeAttachmentName\x122\n" +
+	"\x15volume_attachment_uid\x18\x05 \x01(\tR\x13volumeAttachmentUid\x12P\n" +
+	"\n" +
+	"azure_disk\x18\x06 \x01(\v21.compositedisk.provider.v1.AzureDiskFenceEvidenceR\tazureDisk\"\xcd\x04\n" +
+	"\x13FencedDetachReceipt\x12\x1d\n" +
+	"\n" +
+	"receipt_id\x18\x01 \x01(\tR\treceiptId\x12B\n" +
+	"\bidentity\x18\x02 \x01(\v2&.compositedisk.provider.v1.UseIdentityR\bidentity\x12#\n" +
+	"\ractivation_id\x18\x03 \x01(\tR\factivationId\x12 \n" +
+	"\fold_node_uid\x18\x04 \x01(\tR\n" +
+	"oldNodeUid\x124\n" +
+	"\x16volume_attachment_name\x18\x05 \x01(\tR\x14volumeAttachmentName\x122\n" +
+	"\x15volume_attachment_uid\x18\x06 \x01(\tR\x13volumeAttachmentUid\x12H\n" +
+	"\aoutcome\x18\a \x01(\x0e2..compositedisk.provider.v1.FencedDetachOutcomeR\aoutcome\x12.\n" +
+	"\x13detach_operation_id\x18\b \x01(\tR\x11detachOperationId\x121\n" +
+	"\x15detached_at_unix_nano\x18\t \x01(\x03R\x12detachedAtUnixNano\x12'\n" +
+	"\x0fevidence_sha256\x18\n" +
+	" \x01(\tR\x0eevidenceSha256\x12L\n" +
+	"\x0ftombstone_state\x18\v \x01(\x0e2#.compositedisk.provider.v1.UseStateR\x0etombstoneState\"\x95\x01\n" +
+	"\x17FencedDetachUseResponse\x120\n" +
+	"\x03use\x18\x01 \x01(\v2\x1e.compositedisk.provider.v1.UseR\x03use\x12H\n" +
+	"\areceipt\x18\x02 \x01(\v2..compositedisk.provider.v1.FencedDetachReceiptR\areceipt\"\x84\x01\n" +
 	"\x03Use\x12B\n" +
 	"\bidentity\x18\x01 \x01(\v2&.compositedisk.provider.v1.UseIdentityR\bidentity\x129\n" +
 	"\x05state\x18\x02 \x01(\x0e2#.compositedisk.provider.v1.UseStateR\x05state*S\n" +
 	"\bUseState\x12\x19\n" +
 	"\x15USE_STATE_UNSPECIFIED\x10\x00\x12\x14\n" +
 	"\x10USE_STATE_ACTIVE\x10\x01\x12\x16\n" +
-	"\x12USE_STATE_RELEASED\x10\x022\x97\x02\n" +
+	"\x12USE_STATE_RELEASED\x10\x02*\x8a\x01\n" +
+	"\x13FencedDetachOutcome\x12%\n" +
+	"!FENCED_DETACH_OUTCOME_UNSPECIFIED\x10\x00\x12\"\n" +
+	"\x1eFENCED_DETACH_OUTCOME_DETACHED\x10\x01\x12(\n" +
+	"$FENCED_DETACH_OUTCOME_ALREADY_ABSENT\x10\x022\x91\x03\n" +
 	"\tDeviceUse\x12Z\n" +
 	"\n" +
 	"AcquireUse\x12,.compositedisk.provider.v1.AcquireUseRequest\x1a\x1e.compositedisk.provider.v1.Use\x12R\n" +
 	"\x06GetUse\x12(.compositedisk.provider.v1.GetUseRequest\x1a\x1e.compositedisk.provider.v1.Use\x12Z\n" +
 	"\n" +
-	"ReleaseUse\x12,.compositedisk.provider.v1.ReleaseUseRequest\x1a\x1e.compositedisk.provider.v1.UseB<Z:sigs.k8s.io/azuredisk-csi-driver/pkg/deviceuse/usev1;usev1b\x06proto3"
+	"ReleaseUse\x12,.compositedisk.provider.v1.ReleaseUseRequest\x1a\x1e.compositedisk.provider.v1.Use\x12x\n" +
+	"\x0fFencedDetachUse\x121.compositedisk.provider.v1.FencedDetachUseRequest\x1a2.compositedisk.provider.v1.FencedDetachUseResponseB<Z:sigs.k8s.io/azuredisk-csi-driver/pkg/deviceuse/usev1;usev1b\x06proto3"
 
 var (
 	file_device_use_proto_rawDescOnce sync.Once
@@ -437,35 +842,49 @@ func file_device_use_proto_rawDescGZIP() []byte {
 	return file_device_use_proto_rawDescData
 }
 
-var file_device_use_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_device_use_proto_msgTypes = make([]protoimpl.MessageInfo, 6)
+var file_device_use_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
+var file_device_use_proto_msgTypes = make([]protoimpl.MessageInfo, 10)
 var file_device_use_proto_goTypes = []any{
-	(UseState)(0),             // 0: compositedisk.provider.v1.UseState
-	(*SourceVolume)(nil),      // 1: compositedisk.provider.v1.SourceVolume
-	(*UseIdentity)(nil),       // 2: compositedisk.provider.v1.UseIdentity
-	(*AcquireUseRequest)(nil), // 3: compositedisk.provider.v1.AcquireUseRequest
-	(*GetUseRequest)(nil),     // 4: compositedisk.provider.v1.GetUseRequest
-	(*ReleaseUseRequest)(nil), // 5: compositedisk.provider.v1.ReleaseUseRequest
-	(*Use)(nil),               // 6: compositedisk.provider.v1.Use
+	(UseState)(0),                   // 0: compositedisk.provider.v1.UseState
+	(FencedDetachOutcome)(0),        // 1: compositedisk.provider.v1.FencedDetachOutcome
+	(*SourceVolume)(nil),            // 2: compositedisk.provider.v1.SourceVolume
+	(*UseIdentity)(nil),             // 3: compositedisk.provider.v1.UseIdentity
+	(*AcquireUseRequest)(nil),       // 4: compositedisk.provider.v1.AcquireUseRequest
+	(*GetUseRequest)(nil),           // 5: compositedisk.provider.v1.GetUseRequest
+	(*ReleaseUseRequest)(nil),       // 6: compositedisk.provider.v1.ReleaseUseRequest
+	(*AzureDiskFenceEvidence)(nil),  // 7: compositedisk.provider.v1.AzureDiskFenceEvidence
+	(*FencedDetachUseRequest)(nil),  // 8: compositedisk.provider.v1.FencedDetachUseRequest
+	(*FencedDetachReceipt)(nil),     // 9: compositedisk.provider.v1.FencedDetachReceipt
+	(*FencedDetachUseResponse)(nil), // 10: compositedisk.provider.v1.FencedDetachUseResponse
+	(*Use)(nil),                     // 11: compositedisk.provider.v1.Use
 }
 var file_device_use_proto_depIdxs = []int32{
-	1, // 0: compositedisk.provider.v1.UseIdentity.source:type_name -> compositedisk.provider.v1.SourceVolume
-	2, // 1: compositedisk.provider.v1.AcquireUseRequest.identity:type_name -> compositedisk.provider.v1.UseIdentity
-	2, // 2: compositedisk.provider.v1.GetUseRequest.identity:type_name -> compositedisk.provider.v1.UseIdentity
-	2, // 3: compositedisk.provider.v1.ReleaseUseRequest.identity:type_name -> compositedisk.provider.v1.UseIdentity
-	2, // 4: compositedisk.provider.v1.Use.identity:type_name -> compositedisk.provider.v1.UseIdentity
-	0, // 5: compositedisk.provider.v1.Use.state:type_name -> compositedisk.provider.v1.UseState
-	3, // 6: compositedisk.provider.v1.DeviceUse.AcquireUse:input_type -> compositedisk.provider.v1.AcquireUseRequest
-	4, // 7: compositedisk.provider.v1.DeviceUse.GetUse:input_type -> compositedisk.provider.v1.GetUseRequest
-	5, // 8: compositedisk.provider.v1.DeviceUse.ReleaseUse:input_type -> compositedisk.provider.v1.ReleaseUseRequest
-	6, // 9: compositedisk.provider.v1.DeviceUse.AcquireUse:output_type -> compositedisk.provider.v1.Use
-	6, // 10: compositedisk.provider.v1.DeviceUse.GetUse:output_type -> compositedisk.provider.v1.Use
-	6, // 11: compositedisk.provider.v1.DeviceUse.ReleaseUse:output_type -> compositedisk.provider.v1.Use
-	9, // [9:12] is the sub-list for method output_type
-	6, // [6:9] is the sub-list for method input_type
-	6, // [6:6] is the sub-list for extension type_name
-	6, // [6:6] is the sub-list for extension extendee
-	0, // [0:6] is the sub-list for field type_name
+	2,  // 0: compositedisk.provider.v1.UseIdentity.source:type_name -> compositedisk.provider.v1.SourceVolume
+	3,  // 1: compositedisk.provider.v1.AcquireUseRequest.identity:type_name -> compositedisk.provider.v1.UseIdentity
+	3,  // 2: compositedisk.provider.v1.GetUseRequest.identity:type_name -> compositedisk.provider.v1.UseIdentity
+	3,  // 3: compositedisk.provider.v1.ReleaseUseRequest.identity:type_name -> compositedisk.provider.v1.UseIdentity
+	3,  // 4: compositedisk.provider.v1.FencedDetachUseRequest.identity:type_name -> compositedisk.provider.v1.UseIdentity
+	7,  // 5: compositedisk.provider.v1.FencedDetachUseRequest.azure_disk:type_name -> compositedisk.provider.v1.AzureDiskFenceEvidence
+	3,  // 6: compositedisk.provider.v1.FencedDetachReceipt.identity:type_name -> compositedisk.provider.v1.UseIdentity
+	1,  // 7: compositedisk.provider.v1.FencedDetachReceipt.outcome:type_name -> compositedisk.provider.v1.FencedDetachOutcome
+	0,  // 8: compositedisk.provider.v1.FencedDetachReceipt.tombstone_state:type_name -> compositedisk.provider.v1.UseState
+	11, // 9: compositedisk.provider.v1.FencedDetachUseResponse.use:type_name -> compositedisk.provider.v1.Use
+	9,  // 10: compositedisk.provider.v1.FencedDetachUseResponse.receipt:type_name -> compositedisk.provider.v1.FencedDetachReceipt
+	3,  // 11: compositedisk.provider.v1.Use.identity:type_name -> compositedisk.provider.v1.UseIdentity
+	0,  // 12: compositedisk.provider.v1.Use.state:type_name -> compositedisk.provider.v1.UseState
+	4,  // 13: compositedisk.provider.v1.DeviceUse.AcquireUse:input_type -> compositedisk.provider.v1.AcquireUseRequest
+	5,  // 14: compositedisk.provider.v1.DeviceUse.GetUse:input_type -> compositedisk.provider.v1.GetUseRequest
+	6,  // 15: compositedisk.provider.v1.DeviceUse.ReleaseUse:input_type -> compositedisk.provider.v1.ReleaseUseRequest
+	8,  // 16: compositedisk.provider.v1.DeviceUse.FencedDetachUse:input_type -> compositedisk.provider.v1.FencedDetachUseRequest
+	11, // 17: compositedisk.provider.v1.DeviceUse.AcquireUse:output_type -> compositedisk.provider.v1.Use
+	11, // 18: compositedisk.provider.v1.DeviceUse.GetUse:output_type -> compositedisk.provider.v1.Use
+	11, // 19: compositedisk.provider.v1.DeviceUse.ReleaseUse:output_type -> compositedisk.provider.v1.Use
+	10, // 20: compositedisk.provider.v1.DeviceUse.FencedDetachUse:output_type -> compositedisk.provider.v1.FencedDetachUseResponse
+	17, // [17:21] is the sub-list for method output_type
+	13, // [13:17] is the sub-list for method input_type
+	13, // [13:13] is the sub-list for extension type_name
+	13, // [13:13] is the sub-list for extension extendee
+	0,  // [0:13] is the sub-list for field type_name
 }
 
 func init() { file_device_use_proto_init() }
@@ -478,8 +897,8 @@ func file_device_use_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_device_use_proto_rawDesc), len(file_device_use_proto_rawDesc)),
-			NumEnums:      1,
-			NumMessages:   6,
+			NumEnums:      2,
+			NumMessages:   10,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

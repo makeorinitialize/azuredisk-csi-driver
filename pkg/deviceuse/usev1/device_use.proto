@@ -28,6 +28,46 @@ message AcquireUseRequest { UseIdentity identity = 1; }
 message GetUseRequest { UseIdentity identity = 1; }
 message ReleaseUseRequest { UseIdentity identity = 1; }
 
+enum FencedDetachOutcome {
+  FENCED_DETACH_OUTCOME_UNSPECIFIED = 0;
+  FENCED_DETACH_OUTCOME_DETACHED = 1;
+  FENCED_DETACH_OUTCOME_ALREADY_ABSENT = 2;
+}
+
+message AzureDiskFenceEvidence {
+  bool controller_unpublish_observed = 1;
+  string disk_resource_id = 2;
+  string node_provider_id = 3;
+}
+
+message FencedDetachUseRequest {
+  UseIdentity identity = 1;
+  string activation_id = 2;
+  string old_node_uid = 3;
+  string volume_attachment_name = 4;
+  string volume_attachment_uid = 5;
+  AzureDiskFenceEvidence azure_disk = 6;
+}
+
+message FencedDetachReceipt {
+  string receipt_id = 1;
+  UseIdentity identity = 2;
+  string activation_id = 3;
+  string old_node_uid = 4;
+  string volume_attachment_name = 5;
+  string volume_attachment_uid = 6;
+  FencedDetachOutcome outcome = 7;
+  string detach_operation_id = 8;
+  int64 detached_at_unix_nano = 9;
+  string evidence_sha256 = 10;
+  UseState tombstone_state = 11;
+}
+
+message FencedDetachUseResponse {
+  Use use = 1;
+  FencedDetachReceipt receipt = 2;
+}
+
 message Use {
   UseIdentity identity = 1;
   UseState state = 2;
@@ -37,4 +77,5 @@ service DeviceUse {
   rpc AcquireUse(AcquireUseRequest) returns (Use);
   rpc GetUse(GetUseRequest) returns (Use);
   rpc ReleaseUse(ReleaseUseRequest) returns (Use);
+  rpc FencedDetachUse(FencedDetachUseRequest) returns (FencedDetachUseResponse);
 }

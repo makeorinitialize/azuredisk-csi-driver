@@ -210,3 +210,144 @@ func TestUseConcurrentAcquisitionHasOneActualResourceOwner(t *testing.T) {
 		t.Fatalf("actual resource has %d owners", success)
 	}
 }
+
+func fenceRequest(id *pb.UseIdentity) *pb.FencedDetachUseRequest {
+	return &pb.FencedDetachUseRequest{
+		Identity: id, ActivationId: "12345678-1234-4123-8123-123456789abc",
+		OldNodeUid: "node-uid", VolumeAttachmentName: "va-old", VolumeAttachmentUid: "va-uid",
+		AzureDisk: &pb.AzureDiskFenceEvidence{ControllerUnpublishObserved: true,
+			DiskResourceId: id.Source.VolumeHandle, NodeProviderId: "azure:///subscriptions/sub/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/node"},
+	}
+}
+
+func TestFencedDetachPersistsIdempotentReceiptAndBlocksStaleReattach(t *testing.T) {
+	d, _, _, id := fixture(t)
+	ctx := t.Context()
+	_, err := d.AcquireUse(ctx, &pb.AcquireUseRequest{Identity: id})
+	requireCode(t, err, codes.OK)
+	calls := 0
+	validations := 0
+	d.ValidateDetach = func(context.Context, *pb.FencedDetachUseRequest) error {
+		validations++
+		if validations > 1 {
+			return status.Error(codes.FailedPrecondition, "old evidence disappeared")
+		}
+		return nil
+	}
+	d.Detach = func(context.Context, *pb.FencedDetachUseRequest) (pb.FencedDetachOutcome, error) {
+		calls++
+		return pb.FencedDetachOutcome_FENCED_DETACH_OUTCOME_DETACHED, nil
+	}
+	q := fenceRequest(id)
+	first, err := d.FencedDetachUse(ctx, q)
+	requireCode(t, err, codes.OK)
+	second, err := d.FencedDetachUse(ctx, proto.CloneOf(q))
+	requireCode(t, err, codes.OK)
+	if calls != 1 || validations != 1 || !proto.Equal(first, second) || first.GetUse().GetState() != pb.UseState_USE_STATE_RELEASED ||
+		first.GetReceipt().GetEvidenceSha256() == "" || first.GetReceipt().GetReceiptId() == "" {
+		t.Fatalf("first=%v second=%v calls=%d", first, second, calls)
+	}
+	conflict := proto.CloneOf(q)
+	conflict.VolumeAttachmentUid = "replacement-uid"
+	_, err = d.FencedDetachUse(ctx, conflict)
+	requireCode(t, err, codes.AlreadyExists)
+	stale := proto.CloneOf(id)
+	stale.UseId = "stale-reattach"
+	_, err = d.AcquireUse(ctx, &pb.AcquireUseRequest{Identity: stale})
+	requireCode(t, err, codes.OK)
+}
+
+func TestFencedDetachFailedNativeEffectKeepsUseActiveAndRetryable(t *testing.T) {
+	d, _, _, id := fixture(t)
+	ctx := t.Context()
+	_, err := d.AcquireUse(ctx, &pb.AcquireUseRequest{Identity: id})
+	requireCode(t, err, codes.OK)
+	fail := true
+	d.Detach = func(context.Context, *pb.FencedDetachUseRequest) (pb.FencedDetachOutcome, error) {
+		if fail {
+			return pb.FencedDetachOutcome_FENCED_DETACH_OUTCOME_UNSPECIFIED, status.Error(codes.Internal, "detach failed")
+		}
+		return pb.FencedDetachOutcome_FENCED_DETACH_OUTCOME_DETACHED, nil
+	}
+	q := fenceRequest(id)
+	_, err = d.FencedDetachUse(ctx, q)
+	requireCode(t, err, codes.Internal)
+	got, err := d.GetUse(ctx, &pb.GetUseRequest{Identity: id})
+	requireCode(t, err, codes.OK)
+	if got.State != pb.UseState_USE_STATE_ACTIVE {
+		t.Fatal("failed detach tombstoned active use")
+	}
+	_, err = d.ReleaseUse(ctx, &pb.ReleaseUseRequest{Identity: id})
+	requireCode(t, err, codes.Unavailable)
+	_, _, err = d.BeginPreparation(ctx, "ControllerPublishVolume", "disk", "node", true)
+	requireCode(t, err, codes.Unavailable)
+	fail = false
+	_, err = d.FencedDetachUse(ctx, q)
+	requireCode(t, err, codes.OK)
+}
+
+func TestFencedDetachLostReceiptReplyReturnsDurableReceiptOnRetry(t *testing.T) {
+	d, store, _, id := fixture(t)
+	ctx := t.Context()
+	_, err := d.AcquireUse(ctx, &pb.AcquireUseRequest{Identity: id})
+	requireCode(t, err, codes.OK)
+	calls := 0
+	d.Detach = func(context.Context, *pb.FencedDetachUseRequest) (pb.FencedDetachOutcome, error) {
+		calls++
+		store.loseNext = true
+		return pb.FencedDetachOutcome_FENCED_DETACH_OUTCOME_DETACHED, nil
+	}
+	q := fenceRequest(id)
+	if _, err = d.FencedDetachUse(ctx, q); err == nil {
+		t.Fatal("lost receipt reply was reported as confirmed")
+	}
+	got, err := d.FencedDetachUse(ctx, q)
+	requireCode(t, err, codes.OK)
+	if calls != 1 || got.GetReceipt().GetReceiptId() == "" {
+		t.Fatalf("calls=%d receipt=%v", calls, got.GetReceipt())
+	}
+}
+
+func TestFencedDetachCarriesNativeAdmissionThroughControllerUnpublish(t *testing.T) {
+	d, _, _, id := fixture(t)
+	ctx := t.Context()
+	_, err := d.AcquireUse(ctx, &pb.AcquireUseRequest{Identity: id})
+	requireCode(t, err, codes.OK)
+	d.Detach = func(ctx context.Context, _ *pb.FencedDetachUseRequest) (pb.FencedDetachOutcome, error) {
+		nested, finish, err := d.BeginNative(ctx, "ControllerUnpublishVolume", "disk", "group")
+		if err != nil {
+			return 0, err
+		}
+		if err := d.CheckUnheld(nested, "disk", "group"); err != nil {
+			return 0, err
+		}
+		if err := finish(true); err != nil {
+			return 0, err
+		}
+		return pb.FencedDetachOutcome_FENCED_DETACH_OUTCOME_DETACHED, nil
+	}
+	_, err = d.FencedDetachUse(ctx, fenceRequest(id))
+	requireCode(t, err, codes.OK)
+}
+
+func TestFencedDetachRequiresExactEvidence(t *testing.T) {
+	d, _, _, id := fixture(t)
+	d.Detach = func(context.Context, *pb.FencedDetachUseRequest) (pb.FencedDetachOutcome, error) {
+		t.Fatal("invalid evidence reached detach")
+		return 0, nil
+	}
+	_, err := d.AcquireUse(t.Context(), &pb.AcquireUseRequest{Identity: id})
+	requireCode(t, err, codes.OK)
+	for _, mutate := range []func(*pb.FencedDetachUseRequest){
+		func(q *pb.FencedDetachUseRequest) { q.ActivationId = "not-a-uuid" },
+		func(q *pb.FencedDetachUseRequest) { q.OldNodeUid = "other-node-uid" },
+		func(q *pb.FencedDetachUseRequest) { q.VolumeAttachmentUid = "" },
+		func(q *pb.FencedDetachUseRequest) { q.AzureDisk.ControllerUnpublishObserved = false },
+		func(q *pb.FencedDetachUseRequest) { q.AzureDisk.DiskResourceId = "other-disk" },
+	} {
+		q := fenceRequest(id)
+		mutate(q)
+		_, err = d.FencedDetachUse(t.Context(), q)
+		requireCode(t, err, codes.InvalidArgument)
+	}
+}

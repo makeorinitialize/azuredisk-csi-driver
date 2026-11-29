@@ -107,7 +107,7 @@ type hostUtil interface {
 // Driver is the implementation of the Azure Disk CSI Driver.
 type Driver struct {
 	csicommon.CSIDriver
-	useDomain     *deviceuse.Domain
+	useDomain     deviceuse.Gate
 	useConfigPath string
 	useRESTConfig *rest.Config
 	// Embed UnimplementedXXXServer to ensure the driver returns Unimplemented for any

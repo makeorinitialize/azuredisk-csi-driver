@@ -4,6 +4,7 @@
 package azuredisk
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,6 +16,11 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
+	core "k8s.io/api/core/v1"
+	storage "k8s.io/api/storage/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/kubernetes/fake"
 	"sigs.k8s.io/azuredisk-csi-driver/pkg/deviceuse"
 	pb "sigs.k8s.io/azuredisk-csi-driver/pkg/deviceuse/usev1"
 )
@@ -45,6 +51,16 @@ type useTestSource struct{ target string }
 func (useTestSource) CheckScope(context.Context, *pb.UseIdentity) error { return nil }
 func (s useTestSource) Resolve(context.Context, *pb.UseIdentity) (deviceuse.Resource, error) {
 	return deviceuse.Resource{Key: "actual-disk-guid", Target: s.target, Group: useDiskGroup(s.target)}, nil
+}
+
+type recordingNodeGate struct {
+	*deviceuse.Domain
+	node string
+}
+
+func (g *recordingNodeGate) BeginNativeForNode(ctx context.Context, method, target, group, node string) (context.Context, func(bool) error, error) {
+	g.node = node
+	return g.Domain.BeginNativeForNode(ctx, method, target, group, node)
 }
 
 func useDriver(t *testing.T) (*Driver, *pb.UseIdentity) {
@@ -252,4 +268,98 @@ func TestDeviceUsePostDispatchInvalidArgumentStillRetainsAdmission(t *testing.T)
 	}
 	_, err = driver.useDomain.AcquireUse(ctx, &pb.AcquireUseRequest{Identity: id})
 	useCode(t, err, codes.Unavailable)
+}
+
+func TestFencedDetachEvidenceBindsExactOldAzureAttachment(t *testing.T) {
+	driver, id := useDriver(t)
+	providerID := "azure:///subscriptions/sub/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/node"
+	pvName := id.Source.PvName
+	driver.kubeClient = fake.NewSimpleClientset(
+		&core.Node{ObjectMeta: metav1.ObjectMeta{Name: id.NodeId, UID: types.UID("node-uid")},
+			Spec: core.NodeSpec{ProviderID: providerID}},
+		&core.PersistentVolume{ObjectMeta: metav1.ObjectMeta{Name: pvName, UID: types.UID(id.Source.PvUid)},
+			Spec: core.PersistentVolumeSpec{PersistentVolumeSource: core.PersistentVolumeSource{CSI: &core.CSIPersistentVolumeSource{
+				Driver: id.Source.Driver, VolumeHandle: id.Source.VolumeHandle}}}},
+		&storage.VolumeAttachment{ObjectMeta: metav1.ObjectMeta{Name: "va-old", UID: types.UID("va-uid")},
+			Spec: storage.VolumeAttachmentSpec{Attacher: id.Source.Driver, NodeName: id.NodeId,
+				Source: storage.VolumeAttachmentSource{PersistentVolumeName: &pvName}}},
+	)
+	request := &pb.FencedDetachUseRequest{Identity: id, OldNodeUid: "node-uid",
+		VolumeAttachmentName: "va-old", VolumeAttachmentUid: "va-uid",
+		AzureDisk: &pb.AzureDiskFenceEvidence{ControllerUnpublishObserved: true,
+			DiskResourceId: id.Source.VolumeHandle, NodeProviderId: providerID}}
+	useCode(t, driver.validateFencedDetachEvidence(t.Context(), request), codes.OK)
+
+	stale := proto.CloneOf(request)
+	stale.VolumeAttachmentUid = "replacement-uid"
+	useCode(t, driver.validateFencedDetachEvidence(t.Context(), stale), codes.FailedPrecondition)
+	stale = proto.CloneOf(request)
+	stale.Identity.Source.VolumeHandle += "-replacement"
+	useCode(t, driver.validateFencedDetachEvidence(t.Context(), stale), codes.FailedPrecondition)
+	stale = proto.CloneOf(request)
+	stale.Identity.NodeId = "new-node"
+	useCode(t, driver.validateFencedDetachEvidence(t.Context(), stale), codes.FailedPrecondition)
+	if err := driver.kubeClient.CoreV1().Nodes().Delete(t.Context(), id.NodeId, metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	useCode(t, driver.validateFencedDetachEvidence(t.Context(), request), codes.OK)
+}
+
+func TestControllerUnpublishUsesNodeScopedNativeAdmission(t *testing.T) {
+	driver, id := useDriver(t)
+	gate := &recordingNodeGate{Domain: driver.useDomain.(*deviceuse.Domain)}
+	driver.useDomain = gate
+	req := &csi.ControllerUnpublishVolumeRequest{VolumeId: id.Source.VolumeHandle, NodeId: "old-node"}
+	_, err := runUseOperation(t.Context(), driver, req, "ControllerUnpublishVolume",
+		func(context.Context, *csi.ControllerUnpublishVolumeRequest) (*csi.ControllerUnpublishVolumeResponse, error) {
+			return &csi.ControllerUnpublishVolumeResponse{}, nil
+		})
+	useCode(t, err, codes.OK)
+	if gate.node != "old-node" {
+		t.Fatalf("native admission node=%q", gate.node)
+	}
+}
+
+func TestDynamicDeviceUseDomainJSONContract(t *testing.T) {
+	raw := []byte(`{
+			"mode":"cluster",
+			"driver":"disk.compositedisk.infinitydb.io",
+			"composite":{"group":"storage.infinitydb.io","version":"v1alpha1","resource":"compositevolumes"},
+			"journal":{"namespace":"compositedisk-system","namePrefix":"compositedisk-origin-deviceuse-"},
+			"endpoint":":9710",
+			"serverCertFile":"/etc/compositedisk-origin/server.crt",
+			"serverKeyFile":"/etc/compositedisk-origin/server.key",
+			"clientCAFile":"/etc/compositedisk-origin/ca.crt",
+			"callers":[
+				{"uri":"spiffe://infinity/compositedisk/controller","role":"controller"},
+				{"uri":"spiffe://infinity/compositedisk/node","role":"node"}
+			]
+		}`)
+	var config deviceUseConfig
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&config); err != nil {
+		t.Fatal(err)
+	}
+
+	if config.Mode != "cluster" || config.Driver != deviceuse.GuardedDriver ||
+		config.Composite.Group != "storage.infinitydb.io" || config.Journal.NamePrefix != "compositedisk-origin-deviceuse-" ||
+		config.Endpoint != ":9710" || config.Scope != (deviceuse.Scope{}) || len(config.Grants) != 0 ||
+		config.JournalUID != "" || len(config.Callers) != 2 {
+		t.Fatalf("unexpected dynamic domain: %+v", config)
+	}
+}
+
+func TestDisabledDeviceUseLeavesOrdinaryDriverPathUnchanged(t *testing.T) {
+	driver := &Driver{}
+	called := false
+	_, err := runUseOperation(t.Context(), driver, &csi.DeleteVolumeRequest{VolumeId: "ordinary-disk"}, "DeleteVolume",
+		func(context.Context, *csi.DeleteVolumeRequest) (*csi.DeleteVolumeResponse, error) {
+			called = true
+			return &csi.DeleteVolumeResponse{}, nil
+		})
+	useCode(t, err, codes.OK)
+	if !called {
+		t.Fatal("disabled DeviceUse intercepted ordinary driver operation")
+	}
 }

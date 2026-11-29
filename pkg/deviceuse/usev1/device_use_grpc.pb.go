@@ -19,9 +19,10 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	DeviceUse_AcquireUse_FullMethodName = "/compositedisk.provider.v1.DeviceUse/AcquireUse"
-	DeviceUse_GetUse_FullMethodName     = "/compositedisk.provider.v1.DeviceUse/GetUse"
-	DeviceUse_ReleaseUse_FullMethodName = "/compositedisk.provider.v1.DeviceUse/ReleaseUse"
+	DeviceUse_AcquireUse_FullMethodName      = "/compositedisk.provider.v1.DeviceUse/AcquireUse"
+	DeviceUse_GetUse_FullMethodName          = "/compositedisk.provider.v1.DeviceUse/GetUse"
+	DeviceUse_ReleaseUse_FullMethodName      = "/compositedisk.provider.v1.DeviceUse/ReleaseUse"
+	DeviceUse_FencedDetachUse_FullMethodName = "/compositedisk.provider.v1.DeviceUse/FencedDetachUse"
 )
 
 // DeviceUseClient is the client API for DeviceUse service.
@@ -31,6 +32,7 @@ type DeviceUseClient interface {
 	AcquireUse(ctx context.Context, in *AcquireUseRequest, opts ...grpc.CallOption) (*Use, error)
 	GetUse(ctx context.Context, in *GetUseRequest, opts ...grpc.CallOption) (*Use, error)
 	ReleaseUse(ctx context.Context, in *ReleaseUseRequest, opts ...grpc.CallOption) (*Use, error)
+	FencedDetachUse(ctx context.Context, in *FencedDetachUseRequest, opts ...grpc.CallOption) (*FencedDetachUseResponse, error)
 }
 
 type deviceUseClient struct {
@@ -71,6 +73,16 @@ func (c *deviceUseClient) ReleaseUse(ctx context.Context, in *ReleaseUseRequest,
 	return out, nil
 }
 
+func (c *deviceUseClient) FencedDetachUse(ctx context.Context, in *FencedDetachUseRequest, opts ...grpc.CallOption) (*FencedDetachUseResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(FencedDetachUseResponse)
+	err := c.cc.Invoke(ctx, DeviceUse_FencedDetachUse_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // DeviceUseServer is the server API for DeviceUse service.
 // All implementations must embed UnimplementedDeviceUseServer
 // for forward compatibility.
@@ -78,6 +90,7 @@ type DeviceUseServer interface {
 	AcquireUse(context.Context, *AcquireUseRequest) (*Use, error)
 	GetUse(context.Context, *GetUseRequest) (*Use, error)
 	ReleaseUse(context.Context, *ReleaseUseRequest) (*Use, error)
+	FencedDetachUse(context.Context, *FencedDetachUseRequest) (*FencedDetachUseResponse, error)
 	mustEmbedUnimplementedDeviceUseServer()
 }
 
@@ -96,6 +109,9 @@ func (UnimplementedDeviceUseServer) GetUse(context.Context, *GetUseRequest) (*Us
 }
 func (UnimplementedDeviceUseServer) ReleaseUse(context.Context, *ReleaseUseRequest) (*Use, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ReleaseUse not implemented")
+}
+func (UnimplementedDeviceUseServer) FencedDetachUse(context.Context, *FencedDetachUseRequest) (*FencedDetachUseResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method FencedDetachUse not implemented")
 }
 func (UnimplementedDeviceUseServer) mustEmbedUnimplementedDeviceUseServer() {}
 func (UnimplementedDeviceUseServer) testEmbeddedByValue()                   {}
@@ -172,6 +188,24 @@ func _DeviceUse_ReleaseUse_Handler(srv interface{}, ctx context.Context, dec fun
 	return interceptor(ctx, in, info, handler)
 }
 
+func _DeviceUse_FencedDetachUse_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(FencedDetachUseRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DeviceUseServer).FencedDetachUse(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: DeviceUse_FencedDetachUse_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DeviceUseServer).FencedDetachUse(ctx, req.(*FencedDetachUseRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // DeviceUse_ServiceDesc is the grpc.ServiceDesc for DeviceUse service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -190,6 +224,10 @@ var DeviceUse_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ReleaseUse",
 			Handler:    _DeviceUse_ReleaseUse_Handler,
+		},
+		{
+			MethodName: "FencedDetachUse",
+			Handler:    _DeviceUse_FencedDetachUse_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

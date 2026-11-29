@@ -35,10 +35,18 @@ func TestDriverOptions_AddFlags(t *testing.T) {
 	if count != want {
 		t.Errorf("DriverOptions.AddFlags() = %v, want %v", count, want)
 	}
+
 	if err := got.Parse([]string{"--device-use-config=canary.json"}); err != nil {
 		t.Fatal(err)
 	}
 	if o.DeviceUseConfig != "canary.json" {
 		t.Fatal("device-use configuration must be explicit")
+	}
+}
+
+func TestDeviceUsePortIsNotAProviderFlag(t *testing.T) {
+	options := (&DriverOptions{}).AddFlags()
+	if options.Lookup("device-use-port") != nil {
+		t.Fatal("device-use port must come from the protected domain endpoint, not a CLI flag")
 	}
 }

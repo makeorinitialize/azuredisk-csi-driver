@@ -32,22 +32,27 @@ func (k KubernetesResolver) source(ctx context.Context, id *pb.UseIdentity) (*co
 	if err != nil {
 		return nil, nil, status.Error(codes.Unavailable, "source node unavailable")
 	}
-	ns, err := k.Client.CoreV1().Namespaces().Get(ctx, k.Scope.Namespace, metav1.GetOptions{})
-	if err != nil {
-		return nil, nil, status.Error(codes.Unavailable, "source namespace unavailable")
-	}
 	pv, err := k.Client.CoreV1().PersistentVolumes().Get(ctx, id.Source.PvName, metav1.GetOptions{})
 	if err != nil {
 		return nil, nil, status.Error(codes.Unavailable, "source PV unavailable")
 	}
 	if string(node.UID) != k.Scope.NodeUID || node.DeletionTimestamp != nil ||
-		string(ns.UID) != k.Scope.NamespaceUID || ns.DeletionTimestamp != nil ||
 		string(pv.UID) != id.Source.PvUid || pv.DeletionTimestamp != nil || pv.Status.Phase != core.VolumeBound ||
 		pv.Spec.CSI == nil || pv.Spec.CSI.Driver != id.Source.Driver || pv.Spec.CSI.VolumeHandle != id.Source.VolumeHandle ||
 		pv.Spec.CSI.ReadOnly || ptr.Deref(pv.Spec.VolumeMode, core.PersistentVolumeFilesystem) != core.PersistentVolumeBlock ||
 		len(pv.Spec.AccessModes) != 1 || pv.Spec.AccessModes[0] != core.ReadWriteOnce ||
-		pv.Spec.ClaimRef == nil || pv.Spec.ClaimRef.Namespace != k.Scope.Namespace || pv.Spec.ClaimRef.UID == "" {
+		pv.Spec.ClaimRef == nil || pv.Spec.ClaimRef.UID == "" ||
+		!k.Scope.Dynamic() && pv.Spec.ClaimRef.Namespace != k.Scope.Namespace {
 		return nil, nil, bad
+	}
+	if !k.Scope.Dynamic() {
+		ns, err := k.Client.CoreV1().Namespaces().Get(ctx, k.Scope.Namespace, metav1.GetOptions{})
+		if err != nil {
+			return nil, nil, status.Error(codes.Unavailable, "source namespace unavailable")
+		}
+		if string(ns.UID) != k.Scope.NamespaceUID || ns.DeletionTimestamp != nil {
+			return nil, nil, bad
+		}
 	}
 	if pv.Spec.NodeAffinity != nil && pv.Spec.NodeAffinity.Required != nil {
 		matches, err := nodeaffinity.NewLazyErrorNodeSelector(pv.Spec.NodeAffinity.Required).Match(node)

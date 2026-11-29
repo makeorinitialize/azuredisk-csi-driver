@@ -242,6 +242,11 @@ spec:
             - mountPath: /etc/kubernetes/
               name: azure-cred
               readOnly: true
+            {{- if .Values.deviceUse.enabled }}
+            - mountPath: /etc/compositedisk-origin
+              name: device-use
+              readOnly: true
+            {{- end }}
             - mountPath: /dev
               name: device-dir
             - mountPath: /sys/bus/scsi/devices
@@ -296,6 +301,14 @@ spec:
             path: /etc/kubernetes/
             type: DirectoryOrCreate
           name: azure-cred
+        {{- if .Values.deviceUse.enabled }}
+        - name: device-use
+          secret:
+            secretName: {{ .Values.deviceUse.existingSecret }}
+            items:
+              - key: {{ .Values.deviceUse.domainKey }}
+                path: domain.json
+        {{- end }}
         - hostPath:
             path: /dev
             type: Directory

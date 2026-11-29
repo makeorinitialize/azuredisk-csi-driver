@@ -22,24 +22,36 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 	core "k8s.io/api/core/v1"
+	storage "k8s.io/api/storage/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/dynamic"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/azuredisk-csi-driver/pkg/azureconstants"
 	"sigs.k8s.io/azuredisk-csi-driver/pkg/azureutils"
 	"sigs.k8s.io/azuredisk-csi-driver/pkg/deviceuse"
+	pb "sigs.k8s.io/azuredisk-csi-driver/pkg/deviceuse/usev1"
 	azcache "sigs.k8s.io/cloud-provider-azure/pkg/cache"
 )
 
 type deviceUseConfig struct {
-	Scope            deviceuse.Scope   `json:"scope"`
-	JournalNamespace string            `json:"journalNamespace"`
-	JournalName      string            `json:"journalName"`
-	JournalUID       types.UID         `json:"journalUID"`
-	Endpoint         string            `json:"endpoint"`
-	ServerCertFile   string            `json:"serverCertFile"`
-	ServerKeyFile    string            `json:"serverKeyFile"`
-	ClientCAFile     string            `json:"clientCAFile"`
-	Grants           []deviceuse.Grant `json:"grants"`
+	Mode             string                      `json:"mode,omitempty"`
+	Driver           string                      `json:"driver,omitempty"`
+	Composite        deviceuse.CompositeResource `json:"composite,omitempty"`
+	Journal          deviceuse.JournalSet        `json:"journal,omitempty"`
+	Callers          []deviceuse.Grant           `json:"callers,omitempty"`
+	Scope            deviceuse.Scope             `json:"scope"`
+	JournalNamespace string                      `json:"journalNamespace"`
+	JournalName      string                      `json:"journalName"`
+	JournalUID       types.UID                   `json:"journalUID"`
+	Endpoint         string                      `json:"endpoint"`
+	ServerCertFile   string                      `json:"serverCertFile"`
+	ServerKeyFile    string                      `json:"serverKeyFile"`
+	ClientCAFile     string                      `json:"clientCAFile"`
+	Grants           []deviceuse.Grant           `json:"grants"`
 }
 
 func (d *Driver) configureUse(ctx context.Context) (*deviceUseConfig, error) {
@@ -70,8 +82,37 @@ func (d *Driver) configureUse(ctx context.Context) (*deviceUseConfig, error) {
 	if err := decoder.Decode(new(any)); err != io.EOF {
 		return nil, fmt.Errorf("trailing device-use configuration")
 	}
-	if !cfg.Scope.Valid() || cfg.Scope.Driver != d.Name || d.NodeID != "" && d.NodeID != cfg.Scope.Node ||
-		cfg.JournalNamespace == "" || cfg.JournalName == "" || cfg.JournalUID == "" || cfg.Endpoint == "" {
+	if cfg.Endpoint == "" {
+		return nil, fmt.Errorf("device-use listener endpoint required")
+	}
+	if cfg.Mode == "cluster" {
+		if cfg.Driver != deviceuse.GuardedDriver || d.Name != deviceuse.GuardedDriver ||
+			!cfg.Composite.Valid() || !cfg.Journal.Valid() || len(cfg.Callers) != 2 ||
+			cfg.Scope != (deviceuse.Scope{}) || cfg.JournalNamespace != "" || cfg.JournalName != "" ||
+			cfg.JournalUID != "" || len(cfg.Grants) != 0 {
+			return nil, fmt.Errorf("exact dynamic cluster authority configuration required")
+		}
+		if _, err := deviceuse.AuthorizeCluster(cfg.Callers); err != nil {
+			return nil, err
+		}
+		dynamicClient, err := dynamic.NewForConfig(d.useRESTConfig)
+		if err != nil {
+			return nil, err
+		}
+		domain := &deviceuse.ClusterDomain{Driver: cfg.Driver, Composite: cfg.Composite, Journals: cfg.Journal,
+			NodeID: d.NodeID, Kube: d.kubeClient, Match: strings.EqualFold,
+			GetComposite: func(ctx context.Context, gvr schema.GroupVersionResource, name string) (*unstructured.Unstructured, error) {
+				return dynamicClient.Resource(gvr).Get(ctx, name, metav1.GetOptions{})
+			},
+			Native: d.observeUseSource, ValidateDetach: d.validateFencedDetachEvidence, Detach: d.fencedDetachUse}
+		if !domain.Valid() {
+			return nil, fmt.Errorf("dynamic cluster use domain is invalid")
+		}
+		d.useDomain, d.diskController.useDomain = domain, domain
+		return &cfg, nil
+	}
+	if cfg.Mode != "" || !cfg.Scope.Valid() || cfg.Scope.Dynamic() || cfg.Scope.Driver != d.Name || d.NodeID != "" && d.NodeID != cfg.Scope.Node ||
+		cfg.JournalNamespace == "" || cfg.JournalName == "" || cfg.JournalUID == "" {
 		return nil, fmt.Errorf("exact driver/node/namespace and pinned journal required")
 	}
 	if _, err := deviceuse.Authorize(cfg.Scope, cfg.Grants); err != nil {
@@ -83,7 +124,8 @@ func (d *Driver) configureUse(ctx context.Context) (*deviceUseConfig, error) {
 		return nil, err
 	}
 	domain := &deviceuse.Domain{Scope: cfg.Scope, Store: store, Match: strings.EqualFold,
-		Resolver: deviceuse.KubernetesResolver{Scope: cfg.Scope, Client: d.kubeClient, Native: d.observeUseSource}}
+		Resolver:       deviceuse.KubernetesResolver{Scope: cfg.Scope, Client: d.kubeClient, Native: d.observeUseSource},
+		ValidateDetach: d.validateFencedDetachEvidence, Detach: d.fencedDetachUse}
 	d.useDomain, d.diskController.useDomain = domain, domain
 	return &cfg, nil
 }
@@ -104,7 +146,20 @@ func (d *Driver) startUse(_ context.Context, cfg *deviceUseConfig, native *grpc.
 	if !roots.AppendCertsFromPEM(ca) {
 		return nil, fmt.Errorf("invalid device-use client roots")
 	}
-	server, err := deviceuse.NewServer(d.useDomain, cert, roots, cfg.Grants)
+	var server *grpc.Server
+	if cfg.Mode == "cluster" {
+		domain, ok := d.useDomain.(*deviceuse.ClusterDomain)
+		if !ok {
+			return nil, fmt.Errorf("dynamic cluster use domain unavailable")
+		}
+		server, err = deviceuse.NewClusterServer(domain, cert, roots, cfg.Callers)
+	} else {
+		domain, ok := d.useDomain.(*deviceuse.Domain)
+		if !ok {
+			return nil, fmt.Errorf("static use domain unavailable")
+		}
+		server, err = deviceuse.NewServer(domain, cert, roots, cfg.Grants)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -159,6 +214,11 @@ func runUseOperation[Q proto.Message, R any](ctx context.Context, d *Driver, req
 		group := ""
 		if method == "ControllerUnpublishVolume" {
 			group = useDiskGroup(target)
+			if gate, ok := d.useDomain.(deviceuse.NodeGate); ok {
+				q := any(req).(*csi.ControllerUnpublishVolumeRequest)
+				ctx, finish, err = gate.BeginNativeForNode(ctx, method, target, group, q.GetNodeId())
+				break
+			}
 		}
 		if q, ok := any(req).(*csi.CreateVolumeRequest); ok {
 			target = "create:" + q.GetName()
@@ -404,4 +464,59 @@ func sameVMResourceID(actual, expected string) bool {
 	aliased := a[7] + "_" + b[9]
 	reversed := b[7] + "_" + a[9]
 	return strings.EqualFold(a[9], aliased) || strings.EqualFold(b[9], reversed)
+}
+
+func (d *Driver) fencedDetachUse(ctx context.Context, q *pb.FencedDetachUseRequest) (pb.FencedDetachOutcome, error) {
+	if err := d.validateFencedDetachEvidence(ctx, q); err != nil {
+		return pb.FencedDetachOutcome_FENCED_DETACH_OUTCOME_UNSPECIFIED, err
+	}
+	if d.diskController == nil {
+		return pb.FencedDetachOutcome_FENCED_DETACH_OUTCOME_UNSPECIFIED,
+			status.Error(codes.Unavailable, "independent Azure detach client unavailable")
+	}
+	id := q.GetIdentity()
+	_, err := d.ControllerUnpublishVolume(ctx, &csi.ControllerUnpublishVolumeRequest{
+		VolumeId: id.GetSource().GetVolumeHandle(),
+		NodeId:   id.GetNodeId(),
+	})
+	if err != nil {
+		return pb.FencedDetachOutcome_FENCED_DETACH_OUTCOME_UNSPECIFIED, err
+	}
+	return pb.FencedDetachOutcome_FENCED_DETACH_OUTCOME_DETACHED, nil
+}
+
+func (d *Driver) validateFencedDetachEvidence(ctx context.Context, q *pb.FencedDetachUseRequest) error {
+	if d.kubeClient == nil {
+		return status.Error(codes.Unavailable, "independent Kubernetes evidence client unavailable")
+	}
+	id := q.GetIdentity()
+	node, err := d.kubeClient.CoreV1().Nodes().Get(ctx, id.GetNodeId(), metav1.GetOptions{})
+	if err != nil && !apierrors.IsNotFound(err) {
+		return status.Error(codes.Unavailable, "old source node unavailable")
+	}
+	if apierrors.IsNotFound(err) {
+		node = nil
+	}
+	pv, err := d.kubeClient.CoreV1().PersistentVolumes().Get(ctx, id.GetSource().GetPvName(), metav1.GetOptions{})
+	if err != nil {
+		return status.Error(codes.Unavailable, "old source PV unavailable")
+	}
+	va, err := d.kubeClient.StorageV1().VolumeAttachments().Get(ctx, q.GetVolumeAttachmentName(), metav1.GetOptions{})
+	if err != nil {
+		return status.Error(codes.FailedPrecondition, "old VolumeAttachment evidence is stale")
+	}
+	if node != nil && (string(node.UID) != q.GetOldNodeUid() || node.Spec.ProviderID != q.GetAzureDisk().GetNodeProviderId()) ||
+		string(pv.UID) != id.GetSource().GetPvUid() || pv.Spec.CSI == nil ||
+		pv.Spec.CSI.Driver != id.GetSource().GetDriver() ||
+		!strings.EqualFold(pv.Spec.CSI.VolumeHandle, id.GetSource().GetVolumeHandle()) ||
+		string(va.UID) != q.GetVolumeAttachmentUid() || va.Spec.Attacher != id.GetSource().GetDriver() ||
+		va.Spec.NodeName != id.GetNodeId() || !volumeAttachmentPVMatches(va, id.GetSource().GetPvName()) {
+		return status.Error(codes.FailedPrecondition, "fenced detach evidence does not bind the exact old attachment")
+	}
+	return nil
+}
+
+func volumeAttachmentPVMatches(va *storage.VolumeAttachment, pvName string) bool {
+	return va != nil && va.Spec.Source.PersistentVolumeName != nil &&
+		*va.Spec.Source.PersistentVolumeName == pvName && va.Spec.Source.InlineVolumeSpec == nil
 }

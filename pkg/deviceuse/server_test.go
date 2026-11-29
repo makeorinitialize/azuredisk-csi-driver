@@ -19,6 +19,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 
 	pb "sigs.k8s.io/azuredisk-csi-driver/pkg/deviceuse/usev1"
@@ -70,8 +71,12 @@ func testCertificates(t *testing.T) (tls.Certificate, *x509.CertPool, func(strin
 	return issue(""), roots, issue
 }
 
-func TestDeviceUseMutualTLSNodeAndSourceScopeOnlyThreeRPCs(t *testing.T) {
+func TestDeviceUseMutualTLSNodeAndSourceScope(t *testing.T) {
 	d, _, _, id := fixture(t)
+	d.Detach = func(context.Context, *pb.FencedDetachUseRequest) (pb.FencedDetachOutcome, error) {
+		return pb.FencedDetachOutcome_FENCED_DETACH_OUTCOME_DETACHED, nil
+	}
+
 	cert, roots, issue := testCertificates(t)
 	server, err := NewServer(d, cert, roots, []Grant{
 		{URI: "spiffe://test/node", Node: "node", Namespace: "sources", PVNames: []string{"pv"}},
@@ -80,6 +85,7 @@ func TestDeviceUseMutualTLSNodeAndSourceScopeOnlyThreeRPCs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -121,6 +127,8 @@ func TestDeviceUseMutualTLSNodeAndSourceScopeOnlyThreeRPCs(t *testing.T) {
 	requireCode(t, err, codes.PermissionDenied)
 	_, err = reader.AcquireUse(ctx, &pb.AcquireUseRequest{Identity: id})
 	requireCode(t, err, codes.PermissionDenied)
+	_, err = reader.FencedDetachUse(ctx, fenceRequest(id))
+	requireCode(t, err, codes.PermissionDenied)
 	wrong := proto.CloneOf(id)
 	wrong.UseId, wrong.Source.PvName = "other", "other-pv"
 	_, err = client.AcquireUse(ctx, &pb.AcquireUseRequest{Identity: wrong})
@@ -135,9 +143,72 @@ func TestDeviceUseMutualTLSNodeAndSourceScopeOnlyThreeRPCs(t *testing.T) {
 	if _, err := unverified.GetUse(ctx, &pb.GetUseRequest{Identity: id}); err == nil {
 		t.Fatal("unauthenticated client reached the use service")
 	}
-	got, err = client.ReleaseUse(ctx, &pb.ReleaseUseRequest{Identity: id})
+	fenced, err := client.FencedDetachUse(ctx, fenceRequest(id))
 	requireCode(t, err, codes.OK)
-	if got.State != pb.UseState_USE_STATE_RELEASED {
-		t.Fatal(got)
+	if fenced.GetUse().GetState() != pb.UseState_USE_STATE_RELEASED || fenced.GetReceipt().GetReceiptId() == "" {
+		t.Fatal(fenced)
 	}
+}
+
+func TestClusterCallerGrantsAreExactAndHaveNoStaticAuthority(t *testing.T) {
+	valid := []Grant{{URI: "spiffe://test/controller", Role: "controller"}, {URI: "spiffe://test/node", Role: "node"}}
+	if _, err := AuthorizeCluster(valid); err != nil {
+		t.Fatal(err)
+	}
+	for _, grant := range []Grant{
+		{URI: "spiffe://test/*", Role: "controller"},
+		{URI: "spiffe://test/controller", Role: "controller", Node: "node"},
+		{URI: "spiffe://test/controller", Role: "controller", Namespace: "applications"},
+		{URI: "spiffe://test/controller", Role: "controller", PVNames: []string{"pv"}},
+		{URI: "spiffe://test/controller", Role: "other"},
+	} {
+		input := []Grant{grant, {URI: "spiffe://test/node", Role: "node"}}
+		if _, err := AuthorizeCluster(input); status.Code(err) != codes.InvalidArgument {
+			t.Fatalf("grant=%+v err=%v", grant, err)
+		}
+	}
+}
+
+func TestClusterServerUsesExactMTLSCallerAndLiveAuthority(t *testing.T) {
+	domain, id, _ := clusterFixture(t)
+	cert, roots, issue := testCertificates(t)
+	server, err := NewClusterServer(domain, cert, roots, []Grant{
+		{URI: "spiffe://test/controller", Role: "controller"},
+		{URI: "spiffe://test/node", Role: "node"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(func() { server.Stop(); _ = listener.Close() })
+	connect := func(uri string) pb.DeviceUseClient {
+		t.Helper()
+		conf := &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: roots, ServerName: "provider",
+			Certificates: []tls.Certificate{issue(uri)}}
+		conn, err := grpc.NewClient(listener.Addr().String(), grpc.WithTransportCredentials(credentials.NewTLS(conf)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+		return pb.NewDeviceUseClient(conn)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	_, err = connect("spiffe://test/node").GetUse(ctx, &pb.GetUseRequest{Identity: id})
+	requireCode(t, err, codes.NotFound)
+	_, err = connect("spiffe://test/foreign").GetUse(ctx, &pb.GetUseRequest{Identity: id})
+	requireCode(t, err, codes.PermissionDenied)
+	_, err = connect("spiffe://test/controller").AcquireUse(ctx, &pb.AcquireUseRequest{Identity: id})
+	requireCode(t, err, codes.PermissionDenied)
+	q := fenceRequest(id)
+	q.OldNodeUid = "11111111-2222-4333-8444-555555555555"
+	q.AzureDisk.NodeProviderId = "azure:///subscriptions/sub/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/node"
+	_, err = connect("spiffe://test/controller").FencedDetachUse(ctx, q)
+	requireCode(t, err, codes.Unavailable)
+	_, err = connect("spiffe://test/node").FencedDetachUse(ctx, q)
+	requireCode(t, err, codes.PermissionDenied)
 }

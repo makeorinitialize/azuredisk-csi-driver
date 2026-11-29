@@ -6,10 +6,14 @@ package deviceuse
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"regexp"
+	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -32,10 +36,13 @@ const (
 )
 
 func (s Scope) Valid() bool {
-	return s.Driver != "" && len(s.Driver) <= 63 && len(validation.IsDNS1123Subdomain(s.Driver)) == 0 &&
-		s.Namespace != "" && len(validation.IsDNS1123Label(s.Namespace)) == 0 && boundedText(s.NamespaceUID, 128) &&
+	namespace := s.Namespace == "" && s.NamespaceUID == "" ||
+		s.Namespace != "" && len(validation.IsDNS1123Label(s.Namespace)) == 0 && boundedText(s.NamespaceUID, 128)
+	return s.Driver != "" && len(s.Driver) <= 63 && len(validation.IsDNS1123Subdomain(s.Driver)) == 0 && namespace &&
 		s.Node != "" && len(validation.IsDNS1123Subdomain(s.Node)) == 0 && boundedText(s.NodeUID, 128)
 }
+
+func (s Scope) Dynamic() bool { return s.Namespace == "" }
 
 type Resource struct {
 	Key, Target, Group string
@@ -45,6 +52,14 @@ type Record struct {
 	Identity *pb.UseIdentity
 	State    pb.UseState
 	Resource Resource
+	Fence    *FenceReceipt `json:",omitempty"`
+}
+
+type FenceReceipt struct {
+	ReceiptID, ActivationID, OldNodeUID, VolumeAttachmentName, VolumeAttachmentUID string
+	Outcome                                                                        pb.FencedDetachOutcome
+	DetachOperationID, EvidenceSHA256                                              string
+	DetachedAtUnixNano                                                             int64
 }
 
 type Native struct {
@@ -74,7 +89,8 @@ func (s *Snapshot) Validate(scope Scope) error {
 	for key, r := range s.Uses {
 		if validateIdentity(scope, r.Identity) != nil || key != r.Identity.UseId ||
 			r.State != pb.UseState_USE_STATE_ACTIVE && r.State != pb.UseState_USE_STATE_RELEASED ||
-			r.State == pb.UseState_USE_STATE_ACTIVE && (r.Resource.Key == "" || r.Resource.Target == "") {
+			r.State == pb.UseState_USE_STATE_ACTIVE && (r.Resource.Key == "" || r.Resource.Target == "" || r.Fence != nil) ||
+			r.Fence != nil && (r.State != pb.UseState_USE_STATE_RELEASED || !validFenceReceipt(r.Fence)) {
 			return status.Error(codes.Unavailable, "invalid durable use record")
 		}
 		if r.State == pb.UseState_USE_STATE_ACTIVE {
@@ -105,13 +121,28 @@ type Resolver interface {
 
 type Domain struct {
 	pb.UnimplementedDeviceUseServer
-	Scope    Scope
-	Store    Store
-	Resolver Resolver
-	Match    func(string, string) bool
+	Scope          Scope
+	Store          Store
+	Resolver       Resolver
+	Match          func(string, string) bool
+	ValidateDetach func(context.Context, *pb.FencedDetachUseRequest) error
+	Detach         func(context.Context, *pb.FencedDetachUseRequest) (pb.FencedDetachOutcome, error)
+	fenceMu        sync.Mutex
+}
+
+type Gate interface {
+	pb.DeviceUseServer
+	BeginNative(context.Context, string, string, string) (context.Context, func(bool) error, error)
+	BeginPreparationInGroup(context.Context, string, string, string, string, bool) (context.Context, func(bool) error, error)
+	CheckUnheld(context.Context, string, string) error
+}
+
+type NodeGate interface {
+	BeginNativeForNode(context.Context, string, string, string, string) (context.Context, func(bool) error, error)
 }
 
 var compositeHandle = regexp.MustCompile(`^compositedisk-[a-z2-7]{52}\.[A-Za-z0-9][A-Za-z0-9_.-]{0,60}$`)
+var canonicalUUID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
 
 func boundedText(s string, max int) bool {
 	if s == "" || len(s) > max || !utf8.ValidString(s) {
@@ -146,6 +177,64 @@ func reply(r Record) *pb.Use {
 	return &pb.Use{Identity: proto.CloneOf(r.Identity), State: r.State}
 }
 
+func validFenceReceipt(r *FenceReceipt) bool {
+	return r != nil && canonicalUUID.MatchString(r.ReceiptID) && canonicalUUID.MatchString(r.ActivationID) &&
+		boundedText(r.OldNodeUID, 128) && boundedText(r.VolumeAttachmentName, 253) &&
+		boundedText(r.VolumeAttachmentUID, 128) &&
+		(r.Outcome == pb.FencedDetachOutcome_FENCED_DETACH_OUTCOME_DETACHED ||
+			r.Outcome == pb.FencedDetachOutcome_FENCED_DETACH_OUTCOME_ALREADY_ABSENT) &&
+		canonicalUUID.MatchString(r.DetachOperationID) && len(r.EvidenceSHA256) == 64 &&
+		r.DetachedAtUnixNano > 0
+}
+
+func fenceResponse(r Record) *pb.FencedDetachUseResponse {
+	f := r.Fence
+	return &pb.FencedDetachUseResponse{
+		Use: reply(r),
+		Receipt: &pb.FencedDetachReceipt{
+			ReceiptId: f.ReceiptID, Identity: proto.CloneOf(r.Identity), ActivationId: f.ActivationID,
+			OldNodeUid: f.OldNodeUID, VolumeAttachmentName: f.VolumeAttachmentName,
+			VolumeAttachmentUid: f.VolumeAttachmentUID, Outcome: f.Outcome,
+			DetachOperationId: f.DetachOperationID, DetachedAtUnixNano: f.DetachedAtUnixNano,
+			EvidenceSha256: f.EvidenceSHA256, TombstoneState: pb.UseState_USE_STATE_RELEASED,
+		},
+	}
+}
+
+func uuidFromHash(sum [32]byte, offset byte) string {
+	b := sum
+	b[0] ^= offset
+	b[6] = b[6]&0x0f | 0x40
+	b[8] = b[8]&0x3f | 0x80
+	return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x",
+		b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+}
+
+func validateFenceRequest(scope Scope, q *pb.FencedDetachUseRequest) ([32]byte, error) {
+	var zero [32]byte
+	if q == nil || q.AzureDisk == nil || len(q.ProtoReflect().GetUnknown()) != 0 ||
+		len(q.AzureDisk.ProtoReflect().GetUnknown()) != 0 {
+		return zero, status.Error(codes.InvalidArgument, "invalid fenced detach request")
+	}
+	if err := validateIdentity(scope, q.Identity); err != nil {
+		return zero, err
+	}
+	if !canonicalUUID.MatchString(q.ActivationId) || q.OldNodeUid != scope.NodeUID ||
+		!boundedText(q.VolumeAttachmentName, 253) ||
+		len(validation.IsDNS1123Subdomain(q.VolumeAttachmentName)) != 0 ||
+		!boundedText(q.VolumeAttachmentUid, 128) || !q.AzureDisk.ControllerUnpublishObserved ||
+		!boundedText(q.AzureDisk.DiskResourceId, 2048) ||
+		!strings.EqualFold(q.AzureDisk.DiskResourceId, q.Identity.Source.VolumeHandle) ||
+		!boundedText(q.AzureDisk.NodeProviderId, 2048) {
+		return zero, status.Error(codes.InvalidArgument, "exact fenced detach evidence required")
+	}
+	raw, err := proto.MarshalOptions{Deterministic: true}.Marshal(q)
+	if err != nil {
+		return zero, status.Error(codes.InvalidArgument, "invalid fenced detach evidence")
+	}
+	return sha256.Sum256(raw), nil
+}
+
 func (d *Domain) apply(ctx context.Context, id *pb.UseIdentity, operation string) (*pb.Use, error) {
 	if err := validateIdentity(d.Scope, id); err != nil {
 		return nil, err
@@ -170,6 +259,9 @@ func (d *Domain) apply(ctx context.Context, id *pb.UseIdentity, operation string
 				if current != r.Resource {
 					return false, status.Error(codes.FailedPrecondition, "active source incarnation changed")
 				}
+			}
+			if operation == "release" && s.Busy != nil && s.Busy.Method == "FencedDetachUse" {
+				return false, status.Error(codes.Unavailable, "fenced detach is still in progress")
 			}
 			changed := operation == "release" && r.State == pb.UseState_USE_STATE_ACTIVE
 			if changed {
@@ -239,10 +331,128 @@ func (d *Domain) ReleaseUse(ctx context.Context, q *pb.ReleaseUseRequest) (*pb.U
 	return d.apply(ctx, q.Identity, "release")
 }
 
+func (d *Domain) FencedDetachUse(ctx context.Context, q *pb.FencedDetachUseRequest) (*pb.FencedDetachUseResponse, error) {
+	sum, err := validateFenceRequest(d.Scope, q)
+	if err != nil {
+		return nil, err
+	}
+	if d.Detach == nil {
+		return nil, status.Error(codes.Unavailable, "fenced detach is not configured")
+	}
+	d.fenceMu.Lock()
+	defer d.fenceMu.Unlock()
+
+	evidence := hex.EncodeToString(sum[:])
+	native := Native{Token: evidence, Method: "FencedDetachUse", Target: strings.ToLower(q.Identity.Source.VolumeHandle),
+		Group: strings.ToLower(q.Identity.Source.VolumeHandle[strings.LastIndexByte(q.Identity.Source.VolumeHandle, '/')+1:])}
+	var result *pb.FencedDetachUseResponse
+	err = d.Store.Transact(ctx, func(s *Snapshot) (bool, error) {
+		r, ok := s.Uses[q.Identity.UseId]
+		if !ok {
+			return false, status.Error(codes.NotFound, "use ID has no durable record")
+		}
+		if !proto.Equal(r.Identity, q.Identity) {
+			return false, status.Error(codes.AlreadyExists, "use ID is permanently bound to another identity")
+		}
+		if r.Fence != nil {
+			if r.Fence.EvidenceSHA256 != evidence {
+				return false, status.Error(codes.AlreadyExists, "fenced detach evidence conflicts with durable receipt")
+			}
+			result = fenceResponse(r)
+			return false, nil
+		}
+		if r.State != pb.UseState_USE_STATE_ACTIVE {
+			return false, status.Error(codes.FailedPrecondition, "only an active use can be fenced")
+		}
+		if s.Busy != nil && *s.Busy != native {
+			return false, status.Error(codes.Unavailable, "native operation outcome retained")
+		}
+		return false, nil
+	})
+	if err != nil || result != nil {
+		return result, err
+	}
+	if d.ValidateDetach != nil {
+		if err := d.ValidateDetach(ctx, q); err != nil {
+			return nil, err
+		}
+	}
+	err = d.Store.Transact(ctx, func(s *Snapshot) (bool, error) {
+		r, ok := s.Uses[q.Identity.UseId]
+		if !ok {
+			return false, status.Error(codes.NotFound, "use ID has no durable record")
+		}
+		if !proto.Equal(r.Identity, q.Identity) {
+			return false, status.Error(codes.AlreadyExists, "use ID is permanently bound to another identity")
+		}
+		if r.Fence != nil {
+			if r.Fence.EvidenceSHA256 != evidence {
+				return false, status.Error(codes.AlreadyExists, "fenced detach evidence conflicts with durable receipt")
+			}
+			result = fenceResponse(r)
+			return false, nil
+		}
+		if r.State != pb.UseState_USE_STATE_ACTIVE {
+			return false, status.Error(codes.FailedPrecondition, "only an active use can be fenced")
+		}
+		if s.Busy != nil && *s.Busy != native {
+			return false, status.Error(codes.Unavailable, "native operation outcome retained")
+		}
+		if s.Busy == nil {
+			s.Busy = &native
+			return true, nil
+		}
+		return false, nil
+	})
+	if err != nil || result != nil {
+		return result, err
+	}
+
+	fenceCtx := context.WithValue(ctx, tokenKey{}, token{domain: d, native: native, fencedUseID: q.Identity.UseId})
+	outcome, err := d.Detach(fenceCtx, q)
+	if err != nil {
+		return nil, err
+	}
+	if outcome != pb.FencedDetachOutcome_FENCED_DETACH_OUTCOME_DETACHED &&
+		outcome != pb.FencedDetachOutcome_FENCED_DETACH_OUTCOME_ALREADY_ABSENT {
+		return nil, status.Error(codes.Internal, "fenced detach returned invalid outcome")
+	}
+	receipt := &FenceReceipt{
+		ReceiptID: uuidFromHash(sum, 0x52), ActivationID: q.ActivationId, OldNodeUID: q.OldNodeUid,
+		VolumeAttachmentName: q.VolumeAttachmentName, VolumeAttachmentUID: q.VolumeAttachmentUid,
+		Outcome: outcome, DetachOperationID: uuidFromHash(sum, 0xd3), EvidenceSHA256: evidence,
+		DetachedAtUnixNano: time.Now().UTC().UnixNano(),
+	}
+	commitCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	err = d.Store.Transact(commitCtx, func(s *Snapshot) (bool, error) {
+		r, ok := s.Uses[q.Identity.UseId]
+		if !ok || !proto.Equal(r.Identity, q.Identity) {
+			return false, status.Error(codes.Aborted, "fenced use identity changed")
+		}
+		if r.Fence != nil {
+			if r.Fence.EvidenceSHA256 != evidence {
+				return false, status.Error(codes.AlreadyExists, "fenced detach evidence conflicts with durable receipt")
+			}
+			result = fenceResponse(r)
+			return false, nil
+		}
+		if r.State != pb.UseState_USE_STATE_ACTIVE || s.Busy == nil || *s.Busy != native {
+			return false, status.Error(codes.Aborted, "fenced detach no longer owns native admission")
+		}
+		r.State, r.Fence = pb.UseState_USE_STATE_RELEASED, receipt
+		s.Uses[q.Identity.UseId], s.Last, s.Busy = r, &native, nil
+		result = fenceResponse(r)
+		return true, nil
+	})
+	return result, err
+}
+
 type tokenKey struct{}
 type token struct {
-	domain *Domain
-	native Native
+	domain      *Domain
+	native      Native
+	fencedUseID string
 }
 
 func (d *Domain) blocked(s *Snapshot, target, group string) bool {
@@ -266,6 +476,10 @@ func (d *Domain) blocked(s *Snapshot, target, group string) bool {
 // by an unguarded effect. Nested helpers reuse the token but recheck targets.
 func (d *Domain) BeginNative(ctx context.Context, method, target, group string) (context.Context, func(bool) error, error) {
 	return d.begin(ctx, method, target, group, "", false, false)
+}
+
+func (d *Domain) BeginNativeForNode(ctx context.Context, method, target, group, _ string) (context.Context, func(bool) error, error) {
+	return d.BeginNative(ctx, method, target, group)
 }
 
 func (d *Domain) BeginPreparation(ctx context.Context, method, target, node string, block bool) (context.Context, func(bool) error, error) {
@@ -311,7 +525,7 @@ func (d *Domain) begin(ctx context.Context, method, target, group, node string, 
 			if err := d.prepare(ctx, s, target, node, block); err != nil {
 				return false, err
 			}
-		} else if d.blocked(s, target, group) {
+		} else if d.blockedExcept(s, target, group, prior.fencedUseID) {
 			return false, status.Error(codes.FailedPrecondition, "source has an active composite use")
 		}
 		if nested {
@@ -326,7 +540,7 @@ func (d *Domain) begin(ctx context.Context, method, target, group, node string, 
 	if nested {
 		return ctx, func(bool) error { return nil }, nil
 	}
-	ctx = context.WithValue(ctx, tokenKey{}, token{d, n})
+	ctx = context.WithValue(ctx, tokenKey{}, token{domain: d, native: n})
 	return ctx, func(success bool) error {
 		if !success {
 			return nil // Ambiguous effects remain admitted across restart.
@@ -413,9 +627,26 @@ func (d *Domain) CheckUnheld(ctx context.Context, target, group string) error {
 		if s.Busy == nil || *s.Busy != t.native {
 			return false, status.Error(codes.Aborted, "native admission changed")
 		}
-		if d.blocked(s, target, group) {
+		if d.blockedExcept(s, target, group, t.fencedUseID) {
 			return false, status.Error(codes.FailedPrecondition, "source has an active composite use")
 		}
 		return false, nil
 	})
+}
+
+func (d *Domain) blockedExcept(s *Snapshot, target, group, exceptUseID string) bool {
+	match := d.Match
+	if match == nil {
+		match = func(a, b string) bool { return a == b }
+	}
+	for useID, r := range s.Uses {
+		if useID == exceptUseID || r.State != pb.UseState_USE_STATE_ACTIVE {
+			continue
+		}
+		if target == "" && group == "" || target != "" && match(target, r.Resource.Target) ||
+			group != "" && group == r.Resource.Group {
+			return true
+		}
+	}
+	return false
 }

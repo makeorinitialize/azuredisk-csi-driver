@@ -110,7 +110,7 @@ type controllerCommon struct {
 	// This timeout should be lower than DetachOperationMinTimeoutInSeconds and cover most detach operations
 	VMSSDetachTimeoutInSeconds int
 	ForceDetachBackoff         bool
-	useDomain                  *deviceuse.Domain
+	useDomain                  deviceuse.Gate
 	WaitForDetach              bool
 	CheckDiskCountForBatching  bool
 	// WaitForDetachDiskComplete controls whether detach waits until the disk is no longer managed by the detach target node:

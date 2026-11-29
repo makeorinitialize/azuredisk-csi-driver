@@ -1,7 +1,7 @@
 # CompositeDisk source-use gates
 
-The opt-in `compositedisk.provider.v1.DeviceUse` service has exactly three RPCs:
-`AcquireUse`, `GetUse`, and `ReleaseUse`. It does not reserve capacity, provision
+The opt-in `compositedisk.provider.v1.DeviceUse` service has four RPCs:
+`AcquireUse`, `GetUse`, `ReleaseUse`, and guarded `FencedDetachUse`. It does not reserve capacity, provision
 a disk, attach it, format it, return a device path, or own file descriptors.
 Normal CSI ControllerPublishVolume and Block NodeStageVolume/NodePublishVolume
 remain responsible for attachment and private node publication.
@@ -45,51 +45,74 @@ another operation's marker.
 
 Release the use **after composite cleanup but before native child unpublish/
 unstage/detach**. Otherwise the source gate correctly blocks the caller's own
-teardown. There is no timeout, renewal, node-loss unlock, automatic recovery,
-or reclaim on disconnect. Authoritative recovery of unknown effects is future
-work; never erase a journal to make a source available.
+teardown. There is no timeout, renewal, NotReady-based unlock, or reclaim on disconnect.
+`FencedDetachUse` is the only node-loss transition: it requires the exact live
+CompositeVolume activation, old node UID/provider ID, PV incarnation and
+VolumeAttachment name/UID, then runs the ordinary ControllerUnpublish path.
+Only a successful detach is tombstoned; retries return the durable receipt.
 
 ## Explicit configuration
 
 Default behavior is unchanged: no custom listener or use gate without
 `--device-use-config=/protected/device-use.json`.
 
+Cluster mode uses this exact JSON shape:
+
 ```json
 {
-  "scope": {
-    "Driver": "disk.compositedisk.infinitydb.io",
-    "Namespace": "applications", "NamespaceUID": "<namespace UID>",
-    "Node": "worker-a", "NodeUID": "<node UID>"
+  "mode": "cluster",
+  "driver": "disk.compositedisk.infinitydb.io",
+  "composite": {
+    "group": "storage.infinitydb.io",
+    "version": "v1alpha1",
+    "resource": "compositevolumes"
   },
-  "journalNamespace": "applications",
-  "journalName": "azure-device-uses",
-  "journalUID": "<actual ConfigMap UID>",
+  "journal": {
+    "namespace": "compositedisk-system",
+    "namePrefix": "compositedisk-origin-deviceuse-"
+  },
   "endpoint": ":9710",
-  "serverCertFile": "/protected/tls.crt",
-  "serverKeyFile": "/protected/tls.key",
-  "clientCAFile": "/protected/client-ca.crt",
-  "grants": [{
-    "uri": "spiffe://infinity/compositedisk/node/worker-a",
-    "node": "worker-a", "namespace": "applications",
-    "pvNames": ["existing-origin-pv"]
-  }]
+  "serverCertFile": "/etc/compositedisk-origin/server.crt",
+  "serverKeyFile": "/etc/compositedisk-origin/server.key",
+  "clientCAFile": "/etc/compositedisk-origin/ca.crt",
+  "callers": [
+    {"uri": "spiffe://infinity/compositedisk/controller", "role": "controller"},
+    {"uri": "spiffe://infinity/compositedisk/node", "role": "node"}
+  ]
 }
 ```
 
-The scope driver must equal the process `--drivername`, PV CSI driver and
-StorageClass provisioner. Official `disk.csi.azure.com` is not renamed. Use
-separately controlled canary identity/registration/plugin paths when qualifying
-this fork; do not replace a managed addon as part of this source change.
+`scope`, `grants`, `journalNamespace`, `journalName`, and `journalUID` must be
+omitted in cluster mode. Exactly one controller and one node URI are required.
+The node URI may call AcquireUse/GetUse/ReleaseUse; only the controller URI may
+call FencedDetachUse. Caller URIs are exact allowlisted mTLS identities;
+wildcards and caller-supplied node/namespace/PV authority are rejected. Live
+CompositeVolume status plus exact PV/PVC, node and VolumeAttachment
+incarnations provide mutation authority.
+
+Cluster mode is available only when the process `--drivername`, domain driver,
+PV CSI driver and journal scope all equal
+`disk.compositedisk.infinitydb.io`. It cannot guard the official
+`disk.csi.azure.com` identity.
 QAD, KataMount, migration monitoring and taint removal must be disabled for the
 opt-in domain, so every relevant native mutation traverses the same gate.
 
-Provision the ConfigMap once, offline, using
-`deviceuse.InitialData(scope)`. Pin its API-server UID. `device-use.v1` is the
-sole data key and contains the canonical version-1 snapshot. Runtime never
-initializes missing state, drops tombstones, migrates old state or recreates the
-ConfigMap. All controller/node replicas that can mutate these sources must
-share this exact journal and scope. No second journal/driver or unguarded actor
-may independently manage the same physical source. This is native provider
+The node-journal reconciler creates a ConfigMap before a node UID can use the
+provider, including replacement nodes. Its name is
+`<NamePrefix><lowercase-node-UID>`.
+It must have label
+`compositedisk.infinitydb.io/device-use-journal: origin-v1`, no ownerReferences,
+`app.kubernetes.io/managed-by: Helm`, or `meta.helm.sh/*` ownership annotations.
+Its `data` map has exactly one key, `device-use.v1`, containing canonical
+`deviceuse.InitialData(deviceuse.Scope{Driver: driver, Node: nodeName,
+NodeUID: nodeUID})`. The provider discovers the ConfigMap UID and pins it for
+each routed transaction; the UID is deliberately not copied into domain JSON.
+The provider never creates or recreates a missing journal: absence fails closed
+because it cannot distinguish first creation from deletion of active/tombstone
+history. It never repairs invalid state, drops tombstones or migrates old state.
+Controller and node replicas route the same node to
+the same journal. No second journal/driver or unguarded actor may independently
+manage the same physical source. This is native provider
 serialization, not a fence against privileged out-of-band mutations.
 Native CSI carries no use token, so the operator must exclude competing source
 consumers rather than treating an ACTIVE hold as an ordinary-open security fence.
@@ -97,12 +120,31 @@ The prototype retains at most 4096 use records and 768 KiB of use history;
 native completion/cleanup has separate reserved journal headroom. Exhaustion
 fails new uses closed, never prunes tombstones or releases an existing use.
 
+The reconciler also maintains the append-only, non-Helm ConfigMap
+`compositedisk-origin-journal-inventory` in the journal namespace. The namespace
+annotation `compositedisk.infinitydb.io/origin-journal-inventory-uid` pins its
+API UID. The inventory has label
+`compositedisk.infinitydb.io/device-use-inventory: origin-v1`, exactly one data
+key `expected-origin-journals.v1`, and canonical JSON:
+
+```json
+{"Version":1,"Expected":{"compositedisk-origin-deviceuse-<node-uid>":{"JournalUID":"<configmap-uid>","Node":"<node-name>","NodeUID":"<node-uid>"}}}
+```
+
+Entries are appended only after the corresponding journal is durably created;
+they are never removed or rebound.
+
+Before any controller-native destructive operation without an explicit node,
+the provider lists, validates, UID-pins and admits every prefix-matching per-node
+The listed prefix set must exactly equal the anchored inventory. Any missing,
+extra or UID-replaced journal fails closed. Any ACTIVE matching target blocks the operation even if the
+CompositeVolume was deleted, its status was cleared, or the CRD is unavailable.
+An invalid/stale journal fails the operation closed.
+
 TLS 1.3 mutual authentication requires an independently configured exact
-certificate URI, node, namespace, and PV-name grant. `readOnly:true` permits
-GetUse only. There are no controller/pool grants or caller-supplied permissions.
-PV names are explicitly authorized: a newly provisioned template PV needs an
-operator grant/configuration refresh before acquisition. There is no implicit
-namespace wildcard or automatic permission bootstrap.
+certificate URI. `readOnly:true` permits GetUse only. Certificate identity does
+not grant wildcard PV/node/namespace authority; every request is resolved
+against live cluster objects.
 Certificate expiry does not release a hold. Restrict journal write permission
 to the provider and source reads to the configured scope; the use service never
 writes source PV/PVC metadata or deletes source resources.
@@ -116,3 +158,9 @@ protoc-gen-go 1.36.12 and protoc-gen-go-grpc 1.5.1.
 
 Unit/race tests use fake Azure/Kubernetes state and local authenticated gRPC,
 not live disks or deployment. They do not qualify physical storage readiness.
+
+The only provider CLI flag is `--device-use-config=<path>`. There is no
+`--device-use-port`; `endpoint` in the JSON opens the listener. The chart
+Service is controller-only and its `controller.deviceUsePort` must match that
+endpoint. Node pods load the same config for native admission but do not serve
+the cluster Service.

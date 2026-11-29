@@ -322,6 +322,11 @@ spec:
             - mountPath: /etc/kubernetes/
               name: azure-cred
               readOnly: true
+            {{- if .Values.deviceUse.enabled }}
+            - mountPath: /etc/compositedisk-origin
+              name: device-use
+              readOnly: true
+            {{- end }}
             {{- if or (eq .Values.cloud "AzureStackCloud") (eq .Values.linux.distro "fedora") }}
             - name: ssl
               mountPath: /etc/ssl/certs
@@ -347,6 +352,20 @@ spec:
           hostPath:
             path: /etc/kubernetes/
             type: DirectoryOrCreate
+        {{- if .Values.deviceUse.enabled }}
+        - name: device-use
+          secret:
+            secretName: {{ .Values.deviceUse.existingSecret }}
+            items:
+              - key: {{ .Values.deviceUse.domainKey }}
+                path: domain.json
+              - key: {{ .Values.deviceUse.serverCertificateKey }}
+                path: server.crt
+              - key: {{ .Values.deviceUse.serverKeyKey }}
+                path: server.key
+              - key: {{ .Values.deviceUse.clientCAKey }}
+                path: ca.crt
+        {{- end }}
         {{- if or (eq .Values.cloud "AzureStackCloud") (eq .Values.linux.distro "fedora") }}
         - name: ssl
           hostPath:

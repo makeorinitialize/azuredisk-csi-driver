@@ -1,9 +1,16 @@
 {{- if .Values.deviceUse.enabled }}
+{{- if ne .Values.driver.name "disk.compositedisk.infinitydb.io" }}
+{{- fail "deviceUse requires driver.name=disk.compositedisk.infinitydb.io" }}
+{{- end }}
+{{- $_ := required "deviceUse.existingSecret is required" .Values.deviceUse.existingSecret }}
+{{- $journalNamespace := required "deviceUse.journalNamespace is required" .Values.deviceUse.journalNamespace }}
 apiVersion: v1
 kind: Service
 metadata:
   name: {{ .Values.controller.name }}-device-use
   namespace: {{ .Release.Namespace }}
+  annotations:
+    compositedisk.infinitydb.io/endpoint: "controller-only"
 spec:
   selector:
     app: {{ .Values.controller.name }}
@@ -13,22 +20,51 @@ spec:
       targetPort: device-use
 ---
 apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Release.Name }}-{{ .Values.controller.name }}-device-use
+rules:
+  - apiGroups: [""]
+    resources: [namespaces, nodes, persistentvolumes, persistentvolumeclaims]
+    verbs: [get]
+  - apiGroups: [storage.k8s.io]
+    resources: [volumeattachments]
+    verbs: [get]
+  - apiGroups: [storage.infinitydb.io]
+    resources: [compositevolumes]
+    verbs: [get, list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ .Release.Name }}-{{ .Values.controller.name }}-device-use
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ .Release.Name }}-{{ .Values.controller.name }}-device-use
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Values.serviceAccount.controller }}
+    namespace: {{ .Release.Namespace }}
+  - kind: ServiceAccount
+    name: {{ .Values.serviceAccount.node }}
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
   name: {{ .Values.controller.name }}-device-use
-  namespace: {{ .Release.Namespace }}
+  namespace: {{ .Values.deviceUse.journalNamespace }}
 rules:
   - apiGroups: [""]
     resources: [configmaps]
-    resourceNames:
-      - {{ .Values.deviceUse.journalConfigMap }}
-    verbs: [get, update, patch]
+    verbs: [get, list, update, patch]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
   name: {{ .Values.controller.name }}-device-use
-  namespace: {{ .Release.Namespace }}
+  namespace: {{ .Values.deviceUse.journalNamespace }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role

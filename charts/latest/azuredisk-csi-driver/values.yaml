@@ -99,6 +99,8 @@ controller:
   podAnnotations: {}
   extraVolumeMounts: []
   extraVolumes: []
+  # Service/container port only. The provider has no --device-use-port flag;
+  # deviceUse.configPath must contain an endpoint using this port.
   deviceUsePort: 9710
   nodeSelector: {}
   affinity: {}
@@ -323,7 +325,14 @@ cloud: AzurePublicCloud
 deviceUse:
   enabled: false
   configPath: /etc/compositedisk-origin/domain.json
-  journalConfigMap: compositedisk-deviceuse-origin
+  existingSecret: ""
+  domainKey: origin-domain.json
+  serverCertificateKey: origin-server.crt
+  serverKeyKey: origin-server.key
+  clientCAKey: origin-ca.crt
+  # Dedicated namespace for reconciler-created, non-Helm-owned per-node journals.
+  # The provider validates prefix/label and pins each ConfigMap UID.
+  journalNamespace: compositedisk-system
 
 ## Reference to one or more secrets to be used when pulling images
 ## ref: https://kubernetes.io/docs/tasks/configure-pod-container/pull-image-private-registry/
