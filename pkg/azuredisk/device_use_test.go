@@ -350,6 +350,22 @@ func TestDynamicDeviceUseDomainJSONContract(t *testing.T) {
 	}
 }
 
+func TestClusterDeviceUseListenerRunsOnControllerAndNode(t *testing.T) {
+	cluster := &deviceUseConfig{Mode: "cluster"}
+	if !deviceUseListenerEnabled(cluster, "") {
+		t.Fatal("cluster controller listener disabled")
+	}
+	if !deviceUseListenerEnabled(cluster, "node") {
+		t.Fatal("cluster node listener disabled")
+	}
+	if deviceUseListenerEnabled(&deviceUseConfig{}, "node") {
+		t.Fatal("static node listener enabled")
+	}
+	if deviceUseListenerEnabled(nil, "") {
+		t.Fatal("unconfigured listener enabled")
+	}
+}
+
 func TestDisabledDeviceUseLeavesOrdinaryDriverPathUnchanged(t *testing.T) {
 	driver := &Driver{}
 	called := false

@@ -131,7 +131,7 @@ func (d *Driver) configureUse(ctx context.Context) (*deviceUseConfig, error) {
 }
 
 func (d *Driver) startUse(_ context.Context, cfg *deviceUseConfig, native *grpc.Server) (func(), error) {
-	if cfg == nil || d.NodeID != "" {
+	if !deviceUseListenerEnabled(cfg, d.NodeID) {
 		return func() {}, nil
 	}
 	cert, err := tls.LoadX509KeyPair(cfg.ServerCertFile, cfg.ServerKeyFile)
@@ -172,6 +172,10 @@ func (d *Driver) startUse(_ context.Context, cfg *deviceUseConfig, native *grpc.
 		native.Stop()
 	}()
 	return func() { server.Stop(); _ = listener.Close() }, nil
+}
+
+func deviceUseListenerEnabled(cfg *deviceUseConfig, nodeID string) bool {
+	return cfg != nil && (nodeID == "" || cfg.Mode == "cluster")
 }
 
 func useDiskGroup(id string) string {
